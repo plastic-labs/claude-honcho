@@ -18,6 +18,7 @@ All notable changes to claude-honcho will be documented in this file.
 - `search` covers all sessions by default; pass `scope: "session"` for this chat only.
 - `/honcho import` names sessions by Claude Code session id, like the live hooks, and skips chats the plugin already saved as they happened, including the one you run it from.
 - `logging: false` and `HONCHO_LOGGING=false` from earlier versions still turn off the logs in `~/.honcho/`, and the upgrade keeps the setting in your config.
+- The marketplace installs `honcho` from the `release/honcho` branch instead of npm. The Claude desktop app skipped the plugin because it does not support npm sources.
 - `peerName` and the API key from `/honcho setup` are stored in the plugin's own block, `hosts.claude_code`, not at the top of `~/.honcho/config.json`. With no `peerName` of its own, the plugin uses the top-level one, then one another plugin already uses, then your login name, so plugins sharing a workspace stay one peer.
 - The base URL setting is `baseUrl`, the same key every other Honcho plugin reads.
 - Short replies ("ok", "yes", "go ahead") are saved and reasoned over like any other message. They were saved with reasoning turned off.
