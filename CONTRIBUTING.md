@@ -154,7 +154,8 @@ installable until a maintainer approves it with 2FA:
    created. This creates the tag on the commit that was staged, and the
    `Release branch` workflow then mirrors the approved npm tarball onto the
    `release/honcho` branch. Prereleases and versions lower than the branch's
-   current one are not mirrored.
+   current one are not mirrored. The marketplace installs from this branch,
+   so a release does not reach users until this step runs.
 
 If the stage is rejected, delete the draft release. Prerelease versions
 (`0.4.0-rc.1`) stage under the `next` dist-tag. Re-dispatching a version that
