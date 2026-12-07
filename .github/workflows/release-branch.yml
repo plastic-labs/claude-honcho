@@ -1,8 +1,7 @@
 name: Release branch
 
-# Mirrors an approved release onto the release/honcho orphan branch, the
-# standby distribution channel: marketplace.json can switch to a github
-# source with a one-line change if npm distribution ever becomes a problem.
+# Mirrors an approved release onto the release/honcho orphan branch, which
+# marketplace.json installs from (the Claude desktop app rejects npm sources).
 #
 # Runs when a maintainer publishes the draft release that release.yml
 # created, which they do only after approving the staged version on npm. The
