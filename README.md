@@ -325,8 +325,10 @@ That's the statusLine script older versions of `/honcho:setup` installed. It's n
 
 Via config file:
 ```json
-{ "hosts": { "claude_code": { "baseUrl": "http://localhost:8000" } } }
+{ "hosts": { "claude_code": { "baseUrl": "http://localhost:8000", "schemaVersion": 2 } } }
 ```
+
+Keep `"schemaVersion": 2` in the block. A block without it is read as a 0.3.x file, which named its server another way, so the `baseUrl` is ignored and the plugin uses Honcho cloud.
 
 Or via env var:
 ```bash

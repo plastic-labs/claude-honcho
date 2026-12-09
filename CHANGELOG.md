@@ -27,6 +27,7 @@ All notable changes to claude-honcho will be documented in this file.
 ### Fixed
 
 - Subagent hand-backs (`<agent-message …>`) and attribute-bearing `<system-reminder …>` envelopes are no longer saved as user messages or used for recall. Genuine prompts following leading reminders are preserved across live hooks and transcript imports; similar tag names and literal XML remain user content.
+- The README's config file for a local Honcho instance now carries `"schemaVersion": 2`. Without it the block is read as a 0.3.x file, its `baseUrl` is ignored and the plugin uses Honcho cloud.
 
 ### Removed
 
