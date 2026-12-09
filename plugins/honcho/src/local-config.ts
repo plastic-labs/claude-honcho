@@ -26,6 +26,8 @@ export interface LocalSettings {
   aiPeer?: string;
   baseUrl?: string;
   apiKey?: string;
+  /** Link to a session in the dashboard of a server of this project's own: `baseUrl` here, not the global server (see dashboardLink in config.ts). */
+  dashboardUrl?: string;
   /** Put every chat under this project into one Honcho session with this name. */
   sessionName?: string;
   /**
@@ -84,6 +86,7 @@ export function readLocalSettings(file: unknown, host: string): LocalSettings {
     aiPeer: str(pick("aiPeer")),
     baseUrl: baseUrl ? normalizeBaseUrl(baseUrl) : undefined,
     apiKey: str(pick("apiKey")),
+    dashboardUrl: str(pick("dashboardUrl")),
     sessionName: str(pick("sessionName")),
     sessionStrategy: str(pick("sessionStrategy")),
     splitSubmodules: bool(pick("splitSubmodules")),
