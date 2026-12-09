@@ -1,6 +1,7 @@
 import { Session, Peer } from "@honcho-ai/sdk";
-import { initHook, loadConfig, getSessionName, getCachedStdin, readStdinText, isMessageSavingEnabled } from "../config.js";
+import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, isMessageSavingEnabled } from "../config.js";
 import { createHonchoClient } from "../honcho-client.js";
+import { joinSharedSession } from "../skills/backfill.js";
 import { chunkContent, addMessagesBatched } from "../cache.js";
 import { logHook, logApiCall, setLogContext } from "../log.js";
 import { isHarnessInjected, isSlashCommand, stripLeadingReminders } from "../prompt-filters.js";
@@ -63,7 +64,7 @@ export async function handleSaveUserMessage(): Promise<void> {
   }
 
   try {
-    await postUserMessage(config, stripLeadingReminders(prompt), sessionName);
+    await postUserMessage(config, stripLeadingReminders(prompt), sessionName, getChatSessionName(hookInput.session_id), cwd);
   } catch (e) {
     logHook("save-user-message", `Upload failed: ${e}`);
   }
@@ -78,9 +79,13 @@ async function postUserMessage(
   config: any,
   prompt: string,
   sessionName: string,
+  chatName: string | null,
+  cwd: string,
 ): Promise<void> {
   const honcho = await createHonchoClient(config);
   const noEnsure = () => Promise.resolve();
+  await joinSharedSession(honcho, config.workspace, sessionName, chatName, cwd)
+    .catch((e) => logHook("save-user-message", `Could not join the shared session: ${e}`));
 
   const userPeer = new Peer(config.peerName, honcho.workspaceId, honcho.http, undefined, undefined, noEnsure);
   const createdAt = new Date().toISOString();

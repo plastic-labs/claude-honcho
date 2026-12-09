@@ -62,13 +62,50 @@ const STATE_FILE = join(getConfigDir(), "backfill-state.json");
 interface BackfillState {
   imported: Record<string, number>; // key `${workspace}::${transcriptPath}` -> mtimeMs
   live?: Record<string, number>; // key `${workspace}::${sessionName}` -> when its session start ran
+  joined?: Record<string, string>; // same key -> the session that chat joined, when it shares one
 }
 
-/** Record that the hooks save this chat as it happens (its session start ran). */
-export function recordLiveSession(workspace: string, sessionName: string): void {
+/**
+ * Record that the hooks save this chat as it happens (its session start ran),
+ * and the session it joined when that is one it shares with other chats.
+ */
+export function recordLiveSession(workspace: string, chatName: string, joined: string = chatName): void {
   const state = loadState();
-  (state.live ??= {})[`${workspace}::${sessionName}`] = Date.now();
+  const key = `${workspace}::${chatName}`;
+  (state.live ??= {})[key] = Date.now();
+  if (joined !== chatName) (state.joined ??= {})[key] = joined;
+  else if (state.joined) delete state.joined[key];
   saveState(state);
+}
+
+/**
+ * The session this chat last joined: a shared one, else its own once a session
+ * start recorded the chat. Undefined for a chat that has joined nothing yet.
+ */
+export function joinedSession(workspace: string, chatName: string, state: BackfillState = loadState()): string | undefined {
+  const key = `${workspace}::${chatName}`;
+  return state.joined?.[key] ?? (state.live?.[key] ? chatName : undefined);
+}
+
+/**
+ * Before a message hook writes to a session that chats share: join it with its
+ * scopes, unless this chat already has. A session start does that for the
+ * session a chat begins in, but a chat can come to write to another one (a
+ * session strategy or pin changed, or it moved to another repository), and
+ * Honcho creates a session a message names without any scopes. Only the scopes
+ * the session is missing are sent. A chat's own session is left to its session
+ * start, as before.
+ */
+export async function joinSharedSession(honcho: Honcho, workspace: string, sessionName: string, chatName: string | null, cwd: string): Promise<void> {
+  if (!chatName || chatName === sessionName) return;
+  const state = loadState();
+  const key = `${workspace}::${chatName}`;
+  if (joinedSession(workspace, chatName, state) === sessionName) return;
+  await openSession(honcho, sessionName, getSessionScopes(cwd), true);
+  // Re-read: another hook of this chat may have written the ledger meanwhile.
+  const now = loadState();
+  (now.joined ??= {})[key] = sessionName;
+  saveState(now);
 }
 
 /** Whether a session start recorded this chat (see recordLiveSession). */

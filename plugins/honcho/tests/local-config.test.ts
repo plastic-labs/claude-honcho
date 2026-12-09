@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execSync, spawn } from "child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { hostname, tmpdir } from "os";
 import { join } from "path";
 import { Readable } from "stream";
@@ -561,6 +561,212 @@ describe("a global sessionStrategy", () => {
     await saveConfig({ ...loadConfig()!, peerName: "bob" }, "peerName");
     expect(globalFile().hosts.claude_code).toMatchObject({ peerName: "bob", sessionStrategy: "per-repo" });
   });
+});
+
+describe("a chat joins the shared session it writes to", () => {
+  /**
+   * A Honcho API stand-in: records each request, and knows which sessions exist
+   * with which scopes. Like Honcho 3.8 it creates a session a message names,
+   * without scopes; `strict` answers 404 for one instead.
+   */
+  function honchoStub(existing: Record<string, string[]> = {}, strict = false) {
+    const sessions = new Map(Object.entries(existing));
+    const requests: { path: string; body: any }[] = [];
+    const at = "2026-01-01T00:00:00Z";
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        const body = req.method === "GET" ? undefined : await req.json().catch(() => undefined);
+        const path = url.pathname.replace(/^\/v3\/workspaces\/?/, "") + url.search;
+        requests.push({ path, body });
+        const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+        const session = (id: string) => ({ id, workspace_id: "ws", metadata: {}, configuration: {}, is_active: true, created_at: at, scopes: sessions.get(id) });
+        if (url.pathname.endsWith("/sessions/list")) {
+          const id = body?.filters?.id;
+          const items = [...sessions.keys()].filter((s) => !id || s === id).map(session);
+          return json({ items, total: items.length, page: 1, size: 50, pages: 1 });
+        }
+        if (url.pathname.endsWith("/sessions")) {
+          sessions.set(body.id, [...new Set([...(sessions.get(body.id) ?? []), ...(body.scopes ?? [])])]);
+          return json(session(body.id));
+        }
+        const message = url.pathname.match(/\/sessions\/([^/]+)\/messages$/);
+        if (message) {
+          if (!sessions.has(message[1])) {
+            if (strict) return json({ detail: "Session not found" }, 404);
+            sessions.set(message[1], []);
+          }
+          return json([]);
+        }
+        if (url.pathname.endsWith("/peers") && body?.id) return json({ id: body.id, workspace_id: "ws", metadata: {}, configuration: {}, created_at: at });
+        return json({ id: body?.id ?? "ws", metadata: {}, configuration: {}, created_at: at });
+      },
+    });
+    return {
+      url: `http://127.0.0.1:${server.port}`,
+      sessions,
+      /** Requests since the last call, without the workspace and peer get-or-creates. */
+      take() {
+        const seen = requests.splice(0).filter((r) => r.path !== "" && !/^ws\/peers$/.test(r.path));
+        return seen.map((r) => [r.path.replace(/^ws\//, "").replace(/\?.*$/, ""), r.body?.scopes ?? r.body?.filters ?? (Array.isArray(r.body?.messages) ? `${r.body.messages.length} message` : undefined)]);
+      },
+      stop: () => server.stop(true),
+    };
+  }
+
+  /** Runs one hook the way Claude Code does: its input on stdin, in its own process. */
+  function hook(name: string, input: Record<string, unknown>): Promise<void> {
+    return new Promise((resolve) => {
+      const child = spawn(process.execPath, ["run", join(import.meta.dir, "..", "hooks", `${name}.ts`)], {
+        cwd: String(input.cwd), env: process.env, stdio: ["pipe", "ignore", "ignore"],
+      });
+      child.on("exit", () => resolve());
+      child.stdin.end(JSON.stringify(input));
+    });
+  }
+
+  function globalConfig(baseUrl: string, extra: Record<string, unknown> = {}) {
+    writeJson(process.env.HONCHO_CONFIG_PATH!, {
+      hosts: { claude_code: { apiKey: "global-key", peerName: "alice", aiPeer: "claude", workspace: "ws", baseUrl, schemaVersion: 2, ...extra } },
+    });
+  }
+
+  function appRepo(): string {
+    const app = join(root, "app");
+    gitInit(app);
+    return app;
+  }
+
+  test("a resumed chat joins the session it now shares, once", async () => {
+    const stub = honchoStub();
+    try {
+      const cwd = appRepo();
+      const resume = { session_id: "chat-1", cwd, hook_event_name: "SessionStart", source: "resume" };
+      /** The ledger of chats the hooks save, next to the config file. */
+      const ledger = () => JSON.parse(readFileSync(join(root, "home", ".honcho", "backfill-state.json"), "utf-8"));
+
+      // A chat no session start recorded gets its own session, with its scopes, as before.
+      globalConfig(stub.url);
+      await hook("session-start", resume);
+      expect(stub.take()).toEqual([["sessions", ["app", machine]], ["sessions/chat-1/peers", undefined]]);
+      // The ledger holds what it always did for a chat with its own session.
+      expect(Object.keys(ledger())).toEqual(["imported", "live"]);
+      // Resumed again, it is already set up: nothing is asked of the server.
+      await hook("session-start", resume);
+      expect(stub.take()).toEqual([]);
+
+      // The strategy changes while the chat is open. Its next resume joins the shared session.
+      globalConfig(stub.url, { sessionStrategy: "per-repo" });
+      await hook("session-start", resume);
+      expect(stub.take()).toEqual([
+        ["sessions/list", { id: "app" }],
+        ["sessions", ["app", machine]],
+        ["sessions/app/peers", undefined],
+      ]);
+      expect(stub.sessions.get("app")).toEqual(["app", machine]);
+      expect(ledger().joined).toEqual({ "ws::chat-1": "app" });
+      // And only once.
+      await hook("session-start", resume);
+      expect(stub.take()).toEqual([]);
+
+      // Back to one session per chat: its own session is still there with its scopes, so none are sent again.
+      globalConfig(stub.url);
+      await hook("session-start", resume);
+      expect(stub.take()).toEqual([["sessions/list", { id: "chat-1" }], ["sessions", undefined], ["sessions/chat-1/peers", undefined]]);
+      expect(ledger().joined).toEqual({});
+    } finally {
+      stub.stop();
+    }
+  }, 60000);
+
+  test("a resumed chat gives a shared session that exists without scopes the ones it is missing", async () => {
+    // The chat is recorded, and a message created the shared session bare.
+    const stub = honchoStub({ app: [machine] });
+    try {
+      const cwd = appRepo();
+      globalConfig(stub.url);
+      await hook("session-start", { session_id: "chat-1", cwd, hook_event_name: "SessionStart", source: "resume" });
+      stub.take();
+      globalConfig(stub.url, { sessionStrategy: "per-repo" });
+      await hook("session-start", { session_id: "chat-1", cwd, hook_event_name: "SessionStart", source: "resume" });
+      expect(stub.take()).toEqual([
+        ["sessions/list", { id: "app" }],
+        ["sessions", ["app"]],
+        ["sessions/app/peers", undefined],
+      ]);
+    } finally {
+      stub.stop();
+    }
+  }, 60000);
+
+  test("a chat joins a shared session before its first message there", async () => {
+    const stub = honchoStub();
+    try {
+      const cwd = appRepo();
+      const ledger = () => JSON.parse(readFileSync(join(root, "home", ".honcho", "backfill-state.json"), "utf-8"));
+      globalConfig(stub.url, { sessionStrategy: "per-repo" });
+      // No session start of this chat joined the session (the strategy changed mid-chat):
+      // the message would make Honcho create it without scopes, so it is joined first.
+      await hook("save-user-message", { session_id: "chat-1", cwd, hook_event_name: "UserPromptSubmit", prompt: "hello there" });
+      expect(stub.take()).toEqual([["sessions/list", { id: "app" }], ["sessions", ["app", machine]], ["sessions/app/messages", "1 message"]]);
+      expect(stub.sessions.get("app")).toEqual(["app", machine]);
+      // The reply goes straight in.
+      await hook("stop", { session_id: "chat-1", cwd, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "hi" });
+      expect(stub.take()).toEqual([["sessions/app/messages", "1 message"]]);
+
+      // The chat moves to another repository: that session is joined before the reply lands in it.
+      const other = join(root, "other");
+      gitInit(other);
+      await hook("stop", { session_id: "chat-1", cwd: other, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "hi" });
+      expect(stub.take()).toEqual([["sessions/list", { id: "other" }], ["sessions", ["other", machine]], ["sessions/other/messages", "1 message"]]);
+
+      // Back in the first one, which has its scopes: none are sent again.
+      await hook("save-user-message", { session_id: "chat-1", cwd, hook_event_name: "UserPromptSubmit", prompt: "back again" });
+      expect(stub.take()).toEqual([["sessions/list", { id: "app" }], ["sessions", undefined], ["sessions/app/messages", "1 message"]]);
+      // The ledger notes the session joined. It does not mark the chat as saved from its start.
+      expect(ledger().joined).toEqual({ "ws::chat-1": "app" });
+      expect(ledger().live).toBeUndefined();
+    } finally {
+      stub.stop();
+    }
+  }, 60000);
+
+  test("a session that exists without scopes gets them at the chat's next message", async () => {
+    const stub = honchoStub({ app: [] });
+    try {
+      const cwd = appRepo();
+      globalConfig(stub.url, { sessionStrategy: "per-repo" });
+      await hook("save-user-message", { session_id: "chat-1", cwd, hook_event_name: "UserPromptSubmit", prompt: "hello there" });
+      expect(stub.take()).toEqual([["sessions/list", { id: "app" }], ["sessions", ["app", machine]], ["sessions/app/messages", "1 message"]]);
+    } finally {
+      stub.stop();
+    }
+  }, 60000);
+
+  test("a chat's own session is left alone by its messages, as before", async () => {
+    const cwd = appRepo();
+    // Honcho creates the session the message names.
+    const stub = honchoStub();
+    try {
+      globalConfig(stub.url);
+      await hook("save-user-message", { session_id: "chat-1", cwd, hook_event_name: "UserPromptSubmit", prompt: "hello there" });
+      await hook("stop", { session_id: "chat-1", cwd, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "hi" });
+      expect(stub.take()).toEqual([["sessions/chat-1/messages", "1 message"], ["sessions/chat-1/messages", "1 message"]]);
+      expect(existsSync(join(root, "home", ".honcho", "backfill-state.json"))).toBe(false);
+    } finally {
+      stub.stop();
+    }
+    // A server that refuses a missing session: the hook's own get-or-create, unchanged.
+    const older = honchoStub({}, true);
+    try {
+      globalConfig(older.url);
+      await hook("save-user-message", { session_id: "chat-2", cwd, hook_event_name: "UserPromptSubmit", prompt: "hello there" });
+      expect(older.take()).toEqual([["sessions/chat-2/messages", "1 message"], ["sessions", undefined], ["sessions/chat-2/messages", "1 message"]]);
+    } finally {
+      older.stop();
+    }
+  }, 60000);
 });
 
 describe("importing under repo-local configs", () => {
