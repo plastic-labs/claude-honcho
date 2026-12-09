@@ -112,7 +112,7 @@ The honcho plugin provides these tools via MCP:
 
 ## Configuration
 
-All configuration lives in a single global file at `~/.honcho/config.json`. You can edit it directly, use `/honcho set <field> <value>`, or use the `set_config` MCP tool. Environment variables override the file.
+Configuration lives in a global file at `~/.honcho/config.json`, which a repository can override for its own tree (see [Per-Project Configuration](#per-project-configuration)). You can edit it directly, use `/honcho set <field> <value>`, or use the `set_config` MCP tool. Environment variables override the file.
 
 ### Config File Reference
 
@@ -145,7 +145,69 @@ Each Claude Code chat maps to one Honcho session whose id is the Claude Code ses
 
 New sessions also join two Honcho scopes: one named after the git repository (worktrees share the main repo's name; outside git, the directory name) and one named after the machine's hostname. Use them to query memory from just one project or one machine.
 
-This mapping isn't configurable. If you want a different session layout, connect to Honcho through the [Honcho MCP server](https://mcp.honcho.dev) and manage sessions yourself.
+To have chats share a session instead, set `sessionStrategy` in the `claude_code` block of `~/.honcho/config.json`. It applies in every project:
+
+```jsonc
+{ "hosts": { "claude_code": { /* your other settings */ "sessionStrategy": "per-repo" } } }
+```
+
+| `sessionStrategy` | Session |
+| --- | --- |
+| `"per-repo"` | One per git repository, named after the repository's folder (lowercased), from any folder inside it. A worktree or submodule is its own repository. Outside a repository, the working directory's name. |
+| `"per-directory"` | One per working directory, named after that folder. A chat that moves to another folder writes to that folder's session. |
+| unset, or anything else | One per chat, as above. |
+
+The session's scopes do not change. 0.4.0 removed this setting; these two values are read again, and a setting left in the block by 0.3.x takes effect as before. Names are used as written: 0.3.x put your peer name in front (`alice-myrepo`), 0.4 does not.
+
+A repository's `.honcho/config.json` can set its own `sessionStrategy`, or pin one `sessionName`, for that project (see [Per-Project Configuration](#per-project-configuration)). For any other layout, connect to Honcho through the [Honcho MCP server](https://mcp.honcho.dev) and manage sessions yourself.
+
+### Per-Project Configuration
+
+A repository can hold its own `.honcho/config.json` to change the settings for everything under it, most often to keep a project's memory in its own workspace:
+
+```jsonc
+// <repo>/.honcho/config.json
+{
+  "hosts": {
+    "claude_code": {
+      "workspace": "my-project",
+      "sessionName": "my-project"   // optional: one session for every chat in this repo
+    }
+  }
+}
+```
+
+- **Overlay, not replacement.** Only the fields the file sets change. The credential, server and everything else come from `~/.honcho/config.json`, so the file holds no secrets and can be committed. It has the same shape as the global file (a `hosts.claude_code` block or flat fields). `HONCHO_*` environment variables still win.
+- **A key stays with its server.** A project can use its own Honcho server, for example a team or self-hosted instance, by setting `baseUrl` and `apiKey` together. Your own credential, the global API key or `HONCHO_API_KEY`, is only ever sent to the global server (the one `HONCHO_BASE_URL` or `~/.honcho/config.json` names), the same rule `/honcho set baseUrl` follows when it drops a key on a server change. So a `baseUrl` that names another server without its own `apiKey` leaves the project unconnected, and session start, `/honcho status`, `/honcho setup` and the MCP tools say which file to fix. The file's `apiKey` likewise goes only to the server the file names: if `HONCHO_BASE_URL` points somewhere else, the project uses that server with your own credential. A Honcho cloud sign-in still applies to a project that points at Honcho cloud.
+- **Nearest file wins.** The plugin walks up from the working directory to the closest `.honcho/config.json` (never `~/.honcho` itself), so one file at the root covers every subfolder and another file can carve out a subtree. The hooks, the MCP server, `/honcho` and `/honcho import` all honor it.
+- **Read-only.** The plugin never writes the file. `/honcho set` and `set_config` refuse a field it sets, and nothing from it is ever copied into the global config. `/honcho status` and `get_config` show when one is active.
+
+| Field | Effect |
+| --- | --- |
+| `workspace`, `peerName`, `aiPeer`, `baseUrl`, `apiKey` | Replace the global setting for this project. Set `apiKey` only for a different server, and keep that file out of git (add `.honcho/` to `.gitignore`). |
+| `dashboardUrl` | The session link for a server of the project's own (see [Linking your own dashboard](#linking-your-own-dashboard)). Ignored unless the file's `baseUrl` names a server other than your global one. |
+| `sessionName` | Every chat in the project writes to this one session instead of its own. |
+| `sessionStrategy` | `"per-repo"`: one session per git repository under the project, named after its directory. `"per-directory"`: one session named after the project root. Unset, the project follows the global `sessionStrategy` the same way; any other value, such as `"chat-instance"`, keeps one session per chat here. |
+| `splitSubmodules` | `true`: a git repository nested inside the project (a submodule) gets its own repo scope, and its own session under `"per-directory"`. |
+| `saveMessages` | `false`: the project's messages are not uploaded, live or by `/honcho import`. |
+| `enabled` | `false`: the plugin's hooks do nothing in the project. |
+
+A project on its own server, with its key kept out of git:
+
+```jsonc
+// <repo>/.honcho/config.json   (listed in the repo's .gitignore)
+{
+  "hosts": {
+    "claude_code": {
+      "baseUrl": "http://10.0.0.5:8000",
+      "apiKey": "hch-...",
+      "workspace": "client-work"
+    }
+  }
+}
+```
+
+A session in the project joins the project's repo scope, named after the project root (the folder holding `.honcho/`), so subfolders don't each get their own. A session shared by several chats joins only the scopes it isn't in yet, because sending scopes for a session that already has messages queues a backfill of all of them.
 
 ### Memory Injection
 
@@ -278,17 +340,39 @@ That's the statusLine script older versions of `/honcho:setup` installed. It's n
 
 Via config file:
 ```json
-{ "hosts": { "claude_code": { "baseUrl": "http://localhost:8000" } } }
+{ "hosts": { "claude_code": { "baseUrl": "http://localhost:8000", "schemaVersion": 2 } } }
 ```
+
+Keep `"schemaVersion": 2` in the block. A block without it is read as a 0.3.x file, which named its server another way, so the `baseUrl` is ignored and the plugin uses Honcho cloud.
 
 Or via env var:
 ```bash
 export HONCHO_BASE_URL="http://localhost:8000"
 ```
 
+### Linking your own dashboard
+
+On Honcho cloud a session links to app.honcho.dev. A self-hosted server has no link until you set `dashboardUrl` in the `claude_code` block: the address your dashboard opens a session at, with `{workspace}` and `{session}` where those names go.
+
+```json
+{
+  "hosts": {
+    "claude_code": {
+      "baseUrl": "http://localhost:8000",
+      "dashboardUrl": "http://localhost:3000/#/messages?ws={workspace}&session={session}",
+      "schemaVersion": 2
+    }
+  }
+}
+```
+
+The pane's "open in Honcho" button, `/honcho status` and `get_config` then show that link. Both names are URL-encoded, and a link without placeholders opens as it is. Only an `http://` or `https://` link is used, and one with spaces or control characters in it is not. Honcho cloud keeps its own link.
+
+A link stays with its server, like a key. On your global server it always comes from `~/.honcho/config.json`. A project's `.honcho/config.json` can set one only for a server of its own, a `baseUrl` other than your global server; anywhere else its `dashboardUrl` is ignored, so a repository cannot change where your own sessions link to.
+
 ### Temporarily disabling memory
 
-Disable the plugin in Claude Code's `/plugin` menu, and enable it again when you're done.
+Disable the plugin in Claude Code's `/plugin` menu, and enable it again when you're done. To keep one project out of Honcho, set `"enabled": false` (or just `"saveMessages": false`) in its `.honcho/config.json`.
 
 ---
 

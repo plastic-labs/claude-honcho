@@ -22,7 +22,10 @@ import {
   type HonchoCLAUDEConfig,
   getPluginVersion,
   refreshCredential,
+  getLocalOverrides,
+  getLocalCredentialNotice,
 } from "../config.js";
+import { getLocalContext, setLocalConfigContext } from "../local-config.js";
 import { setClientApiKey } from "../honcho-client.js";
 import { honchoSessionUrl } from "../styles.js";
 
@@ -157,6 +160,18 @@ function handleGetConfig() {
 
   warnings.push(...getConfigIssues(host));
 
+  const local = getLocalContext();
+  if (local) {
+    const fields = getLocalOverrides();
+    warnings.push(
+      `Repo-local config ${local.path} is active for this project` +
+      (fields.length ? ` and sets ${fields.join(", ")}` : "") +
+      `. Edit that file to change this project's settings.`
+    );
+    const notice = getLocalCredentialNotice();
+    if (notice) warnings.push(notice);
+  }
+
   // Pre-render the status card
   const hostLabel = endpointInfo
     ? endpointInfo.type === "production"
@@ -175,7 +190,10 @@ function handleGetConfig() {
   return {
     content: [{
       type: "text",
-      text: JSON.stringify({ card, resolved, current, host: hostInfo, warnings, configPath: cfgPath, configExists: cfgExists }, null, 2),
+      text: JSON.stringify({
+        card, resolved, current, host: hostInfo, warnings, configPath: cfgPath, configExists: cfgExists,
+        localConfig: { active: !!local, path: local?.path ?? null, overrides: getLocalOverrides() },
+      }, null, 2),
     }],
   };
 }
@@ -211,6 +229,24 @@ async function handleSetConfig(args: Record<string, unknown>) {
           description: descriptions[field] ?? "Pass confirm=true to proceed.",
         }, null, 2),
       }],
+    };
+  }
+
+  // The plugin never writes a repo-local config, and the global value would not
+  // apply in this project while that file sets the field.
+  const local = getLocalContext();
+  if (local && (getLocalOverrides() as string[]).includes(field)) {
+    return {
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          success: false,
+          field,
+          localConfig: local.path,
+          error: `${field} is set by this project's repo-local config (${local.path}). Edit that file to change it here; the plugin does not write it.`,
+        }, null, 2),
+      }],
+      isError: true,
     };
   }
 
@@ -330,6 +366,12 @@ const NOT_CONFIGURED_RESULT = {
   isError: true,
 };
 
+/** NOT_CONFIGURED_RESULT, or why this project's repo-local server has no credential. */
+function notConfiguredResult() {
+  const notice = getLocalCredentialNotice();
+  return notice ? { content: [{ type: "text", text: notice }], isError: true } : NOT_CONFIGURED_RESULT;
+}
+
 interface HonchoClients {
   config: HonchoCLAUDEConfig;
   honcho: Honcho;
@@ -356,6 +398,9 @@ function createClients(): HonchoClients | null {
 
 export async function runMcpServer(): Promise<void> {
   setDetectedHost("claude_code");
+  // The project Claude Code launched this server for; its repo-local config, if any, applies.
+  const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  setLocalConfigContext(projectDir, "claude_code");
   // Without a key the server still starts; every tool answers with setup
   // instructions until a config appears, then the clients are built on first use.
   let clients = createClients();
@@ -544,9 +589,12 @@ export async function runMcpServer(): Promise<void> {
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
 
+    // Still unconnected: read the repo-local file again, so the apiKey a notice
+    // asked for takes effect without a restart, as a new global config does.
+    if (!clients) setLocalConfigContext(projectDir, "claude_code");
     clients ??= createClients();
     if (!clients) {
-      return NOT_CONFIGURED_RESULT;
+      return notConfiguredResult();
     }
     const { config, honcho, honchoDialectic } = clients;
     // A hook may have refreshed the OAuth grant since the last call, which

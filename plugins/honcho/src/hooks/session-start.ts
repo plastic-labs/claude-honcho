@@ -1,7 +1,7 @@
 import type { Honcho } from "@honcho-ai/sdk";
-import { initHook, loadConfig, getSessionName, getCachedStdin, readStdinText, getAuthNotice, migrateConfig, type HonchoCLAUDEConfig } from "../config.js";
-import { isLiveSession, recordLiveSession } from "../skills/backfill.js";
-import { createHonchoClient } from "../honcho-client.js";
+import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, getAuthNotice, getLocalCredentialNotice, migrateConfig, type HonchoCLAUDEConfig } from "../config.js";
+import { joinedSession, recordLiveSession } from "../skills/backfill.js";
+import { createHonchoClient, openSession } from "../honcho-client.js";
 import { renderSessionStart } from "../injection.js";
 import { resetMessageCount } from "../cache.js";
 import { Spinner } from "../spinner.js";
@@ -36,16 +36,23 @@ function raceTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
 /**
  * Get or create this chat's session (joining `scopes`, when given) and add both
  * peers, and record the chat as saved live so /honcho import leaves it alone.
+ * `chatName` is the chat's own session name; it differs from `sessionName` when
+ * a session strategy or a repo-local config puts several chats into one session.
+ * `mayHoldMessages`: the session can already exist with messages (chats share
+ * it, or this chat used it before), so only the scopes it is missing are sent.
  */
-async function joinSession(honcho: Honcho, config: HonchoCLAUDEConfig, sessionName: string, scopes?: string[]) {
+async function joinSession(
+  honcho: Honcho, config: HonchoCLAUDEConfig, sessionName: string, scopes?: string[],
+  chatName: string = sessionName, mayHoldMessages: boolean = chatName !== sessionName,
+) {
   const [session, userPeer, aiPeer] = await Promise.all([
-    scopes ? honcho.session(sessionName, { scopes }) : honcho.session(sessionName),
+    scopes ? openSession(honcho, sessionName, scopes, mayHoldMessages) : honcho.session(sessionName),
     honcho.peer(config.peerName),
     honcho.peer(config.aiPeer),
   ]);
   // Observation uses Honcho's defaults: both peers observe themselves only.
   await session.addPeers([userPeer, aiPeer]);
-  recordLiveSession(config.workspace, sessionName);
+  recordLiveSession(config.workspace, chatName, sessionName);
   return { session, userPeer };
 }
 
@@ -53,7 +60,8 @@ export async function handleSessionStart(): Promise<void> {
   const migrated = await migrateConfig();
   const config = loadConfig();
   if (!config) {
-    console.log(JSON.stringify({ systemMessage: "[honcho] Not configured. Run /honcho setup to connect Honcho memory." }));
+    const notice = getLocalCredentialNotice();
+    console.log(JSON.stringify({ systemMessage: notice ? `[honcho] ${notice}` : "[honcho] Not configured. Run /honcho setup to connect Honcho memory." }));
     process.exit(0);
   }
 
@@ -72,8 +80,9 @@ export async function handleSessionStart(): Promise<void> {
 
   // Set log context early so all logs include cwd/session
   const sessionName = getSessionName(claudeInstanceId);
+  const chatName = getChatSessionName(claudeInstanceId);
   setLogContext(cwd, sessionName ?? undefined);
-  if (!sessionName) {
+  if (!sessionName || !chatName) {
     logHook("session-start", "No Claude Code session id; skipping");
     process.exit(0);
   }
@@ -81,13 +90,17 @@ export async function handleSessionStart(): Promise<void> {
   // A resumed conversation already carries its session-start injection; only
   // the local session bookkeeping is refreshed. A chat no session start of this
   // version recorded (it predates the upgrade, or its start failed) has no
-  // Honcho session yet, so that is created with its scopes.
+  // Honcho session yet, so that is created with its scopes. So is the session
+  // of a chat that now writes to another one than it joined: a session strategy
+  // or pin changed, or the chat moved to another repository.
   const source = hookInput.source ?? "startup";
   if (source === "resume") {
     setSessionLink(honchoSessionUrl(config, sessionName), sessionName, claudeInstanceId);
-    if (!isLiveSession(config.workspace, sessionName)) {
+    const joined = joinedSession(config.workspace, chatName);
+    if (joined !== sessionName) {
       try {
-        await joinSession(await createHonchoClient(config), config, sessionName, getSessionScopes(cwd));
+        // A chat recorded before can be returning to a session it already wrote to.
+        await joinSession(await createHonchoClient(config), config, sessionName, getSessionScopes(cwd), chatName, joined !== undefined || chatName !== sessionName);
       } catch (error) {
         logHook("session-start", `Could not set up the resumed session: ${error}`, { error: String(error) });
       }
@@ -123,7 +136,7 @@ export async function handleSessionStart(): Promise<void> {
     // Scopes are attached when the chat starts, while the session is empty;
     // re-attaching after compaction would queue a backfill of its messages.
     const scopes = getSessionScopes(cwd);
-    const { userPeer } = await joinSession(honcho, config, sessionName, source === "compact" ? undefined : scopes);
+    const { userPeer } = await joinSession(honcho, config, sessionName, source === "compact" ? undefined : scopes, chatName);
     logApiCall("honcho.session/peer", "GET", `session + 2 peers`, Date.now() - startTime, true);
 
     // Step 5: Fetch the peer card. No context() call: the rest of memory is

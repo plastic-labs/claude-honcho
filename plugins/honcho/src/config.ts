@@ -18,6 +18,7 @@ import {
   type Credential,
   type Env,
 } from "@honcho-ai/harness-plugin-core";
+import { getContextCwd, getLocalContext, setLocalConfigContext, sharedSessionName, type LocalContext } from "./local-config.js";
 
 /** How 0.3.4 and earlier read the file; an unmigrated block is read and migrated through it. */
 const LEGACY = claudeHonchoReader;
@@ -96,6 +97,15 @@ export async function initHook(): Promise<void> {
   try { input = JSON.parse(stdinText || "{}"); } catch { process.exit(0); }
   if (input.cursor_version) process.exit(0);
   setDetectedHost(detectHost(input));
+
+  // Repo-local .honcho/config.json for this hook's working directory (none: no-op),
+  // found from the same cwd the handlers use.
+  const roots = input.workspace_roots;
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  const cwd = text(Array.isArray(roots) ? roots[0] : undefined) || text(input.cwd) || process.cwd();
+  setLocalConfigContext(cwd, getDetectedHost());
+  // A project that turned Honcho off: no hook does anything there.
+  if (!isHonchoEnabled()) process.exit(0);
 }
 
 // ============================================
@@ -114,6 +124,14 @@ export interface HonchoCLAUDEConfig {
   aiPeer: string;
   /** Honcho API origin (Honcho cloud unless the host block sets baseUrl) */
   baseUrl: string;
+  /** Link to a session in a self-hosted dashboard, set only off Honcho cloud (see dashboardLink). */
+  dashboardUrl?: string;
+  /** Set when a repo-local .honcho/config.json overlaid this config (see local-config.ts). */
+  localConfig?: {
+    path: string;
+    /** The credential is the repo-local file's apiKey (never refreshed or written back). */
+    credential: boolean;
+  };
 }
 
 export function getConfigPath(): string {
@@ -216,8 +234,21 @@ export function isLoggingEnabled(host: HonchoHost = getDetectedHost()): boolean 
   return (own ?? file.logging) !== false;
 }
 
-/** This host's config, or null when it has no credential. */
+/**
+ * This host's config, or null when it has no credential. A repo-local
+ * .honcho/config.json registered for this process overlays the global one.
+ */
 export function loadConfig(host: HonchoHost = getDetectedHost()): HonchoCLAUDEConfig | null {
+  return loadConfigFor(getLocalContext(), host);
+}
+
+/** loadConfig() under a given repo-local config (null: the global config alone). */
+export function loadConfigFor(local: LocalContext | null, host: HonchoHost = getDetectedHost()): HonchoCLAUDEConfig | null {
+  return local ? loadLocalConfig(host, local) : loadGlobalConfig(host);
+}
+
+/** This host's config from ~/.honcho/config.json alone, ignoring any repo-local config. */
+export function loadGlobalConfig(host: HonchoHost = getDetectedHost()): HonchoCLAUDEConfig | null {
   const cfg = resolveHost(host);
   const cred = pickCredential(readConfigFile(), { host, baseUrl: cfg.baseUrl, env: honchoEnv(host), legacy: LEGACY });
   if (!cred) return null;
@@ -229,6 +260,7 @@ export function loadConfig(host: HonchoHost = getDetectedHost()): HonchoCLAUDECo
     workspace: cfg.workspace,
     aiPeer: cfg.aiPeer,
     baseUrl: cfg.baseUrl,
+    ...dashboardLink(host, cfg.baseUrl, null),
   };
 }
 
@@ -236,12 +268,14 @@ export function loadConfig(host: HonchoHost = getDetectedHost()): HonchoCLAUDECo
  * Write this host's settings to its block. Values that only came from env
  * vars, and defaults, are not written, except `field`: the setting the user
  * just set is always written, even while an env var overrides it.
+ * A value that came from a repo-local config is never written to the global file.
  */
 export async function saveConfig(
   config: HonchoCLAUDEConfig,
   field?: "peerName" | "workspace" | "aiPeer" | "baseUrl",
 ): Promise<void> {
   const host = getDetectedHost();
+  config = withoutLocalValues(config, host);
   const env = honchoEnv(host);
   const write = (key: typeof field, envVar: string) => key === field || !env[envVar];
   const patch: Record<string, string | undefined> = {};
@@ -259,7 +293,8 @@ export async function saveHostApiKey(key: string | undefined): Promise<void> {
 
 /** The API origin this plugin targets, even when no credential is configured yet. */
 export function getConfiguredOrigin(host: HonchoHost = getDetectedHost()): string {
-  return resolveHost(host).baseUrl;
+  const local = getLocalContext();
+  return local ? localSettingsFor(host, local).baseUrl : resolveHost(host).baseUrl;
 }
 
 /** Problems in the config file that affect this host. */
@@ -271,10 +306,11 @@ export function getConfigIssues(host: HonchoHost = getDetectedHost()): string[] 
 
 /**
  * Keys this plugin wrote to its block in earlier versions and no longer reads.
- * Not `logging`: that stays as an off switch (see isLoggingEnabled).
+ * Not `logging`: that stays as an off switch (see isLoggingEnabled). Not
+ * `sessionStrategy` either: two of its values are read again (see globalSessionStrategy).
  */
 const DEAD_HOST_KEYS = [
-  "sessionStrategy", "sessionPeerPrefix", "sessions", "injection", "contextRefresh", "messageUpload",
+  "sessionPeerPrefix", "sessions", "injection", "contextRefresh", "messageUpload",
   "reasoningLevel", "statusline", "saveToolUse", "saveGitEvents", "redactPatterns", "rememberTool",
   "observationMode", "saveMessages", "enabled", "globalOverride", "linkedHosts",
 ];
@@ -302,6 +338,14 @@ export function getClaudeSettingsPath(): string {
  *  Hooks pass hookInput.session_id; the MCP server and skills read
  *  CLAUDE_CODE_SESSION_ID, which Claude Code sets for its child processes. */
 export function getSessionName(sessionId?: string): string | null {
+  // A repo-local config, or the global sessionStrategy, can put chats into one shared session.
+  const shared = sharedSessionName(getLocalContext(), getContextCwd(), getDetectedHost());
+  if (shared) return sanitizeForSessionName(shared);
+  return getChatSessionName(sessionId);
+}
+
+/** The Honcho session name of the Claude Code chat itself, ignoring any repo-local pin. */
+export function getChatSessionName(sessionId?: string): string | null {
   const id = sessionId || process.env.CLAUDE_CODE_SESSION_ID;
   return id ? sanitizeForSessionName(id) : null;
 }
@@ -328,9 +372,15 @@ export interface HonchoClientOptions {
  * instead of holding on to a token.
  */
 export async function refreshCredential(config: HonchoCLAUDEConfig): Promise<void> {
+  // A repo-local apiKey is the credential as written; the global grant must not replace it.
+  if (config.localConfig?.credential) return;
   const host = config.auth?.host ?? getDetectedHost();
-  const cred = await ensureFreshCredential({ path: configPath(), host, baseUrl: config.baseUrl, env: honchoEnv(host as HonchoHost), legacy: LEGACY });
+  const hostEnv = honchoEnv(host as HonchoHost);
+  const env = config.localConfig ? credentialEnv(hostEnv, host as HonchoHost, config.baseUrl) : hostEnv;
+  const cred = await ensureFreshCredential({ path: configPath(), host, baseUrl: config.baseUrl, env, legacy: LEGACY });
   if (!cred) return;
+  // Under a repo-local server, never swap in a global key that belongs to another server.
+  if (config.localConfig && !globalCredentialFits(cred, host as HonchoHost, config.baseUrl)) return;
   const { token, ...authState } = cred;
   config.apiKey = token;
   config.auth = { ...authState, host };
@@ -344,6 +394,7 @@ export function describeAuth(config: HonchoCLAUDEConfig): string {
     const mins = Math.round((a.expiresAt - Date.now() / 1000) / 60);
     return mins > 0 ? ` (token refreshes in ${mins}m)` : " (token expired)";
   };
+  if (config.localConfig?.credential) return `API key from ${config.localConfig.path}`;
   switch (a?.source) {
     case "env": return "HONCHO_API_KEY env var";
     case "oauth": return `signed in with Honcho${expiry()}`;
@@ -391,4 +442,183 @@ export function isProductionEndpoint(config: HonchoCLAUDEConfig): boolean {
 
 export function getEndpointInfo(config: HonchoCLAUDEConfig): { type: string; url: string } {
   return { type: isProductionEndpoint(config) ? "production" : "custom", url: config.baseUrl };
+}
+
+// ============================================
+// Self-hosted dashboard link
+// ============================================
+
+/**
+ * `{ dashboardUrl }` for the server at `baseUrl`, or `{}` so a config without
+ * one is exactly what it was. The setting is `dashboardUrl` in this host's
+ * block: a link to a session in the user's own dashboard, with `{workspace}`
+ * and `{session}` placeholders. Honcho cloud has its app, so none applies there.
+ *
+ * A link stays with its server, as a key does. On the global server it always
+ * comes from the global file: a repository cannot change where the user's own
+ * sessions link to, even by naming that same server. A repo-local file's link
+ * is only for a server of the project's own, one its `baseUrl` names that is
+ * not the global server (which the project then reaches with its own apiKey).
+ */
+function dashboardLink(host: HonchoHost, baseUrl: string, local: LocalContext | null): { dashboardUrl?: string } {
+  if (baseUrl === DEFAULT_BASE_URL) return {};
+  if (baseUrl !== resolveHost(host).baseUrl) {
+    const own = local?.settings.baseUrl === baseUrl ? local.settings.dashboardUrl : undefined;
+    return own ? { dashboardUrl: own } : {};
+  }
+  const saved: unknown = effectiveBlock(readConfigFile(), host, LEGACY).dashboardUrl;
+  return typeof saved === "string" && saved.trim() ? { dashboardUrl: saved.trim() } : {};
+}
+
+/**
+ * The link to `sessionName` in a self-hosted dashboard: the config's
+ * `dashboardUrl` with `{workspace}` and `{session}` filled in, URL-encoded.
+ * Null when none is set or it is not an http(s) URL.
+ *
+ * The link is printed, and handed to the system's opener, which reads anything
+ * that is not a URL as a file path, and a repo-local file can supply it. So the
+ * parsed URL is what is returned, never the text as written: URL parsing drops
+ * tabs and newlines, and a value could otherwise pass as http here and reach
+ * the opener as something else. Whitespace and control characters are refused.
+ */
+export function dashboardSessionUrl(config: HonchoCLAUDEConfig, sessionName: string): string | null {
+  const template = config.dashboardUrl;
+  if (!template || /[\s\u0000-\u001f\u007f-\u009f]/.test(template)) return null;
+  try {
+    const url = new URL(template
+      .replaceAll("{workspace}", encodeURIComponent(config.workspace))
+      .replaceAll("{session}", encodeURIComponent(sessionName)));
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+// ============================================
+// Repo-local config overlay (see local-config.ts)
+// ============================================
+
+type OverlayField = "peerName" | "workspace" | "aiPeer" | "baseUrl";
+const OVERLAY_FIELDS: readonly OverlayField[] = ["peerName", "workspace", "aiPeer", "baseUrl"];
+const OVERLAY_ENV: Record<OverlayField, string> = {
+  peerName: "HONCHO_PEER_NAME",
+  workspace: "HONCHO_WORKSPACE",
+  aiPeer: "HONCHO_AI_PEER",
+  baseUrl: "HONCHO_BASE_URL",
+};
+
+/**
+ * This host's settings with a repo-local config on top. Precedence, highest
+ * first: HONCHO_* env var, the repo-local file, the global file, defaults.
+ */
+function localSettingsFor(host: HonchoHost, local: LocalContext): Record<OverlayField, string> {
+  const env = honchoEnv(host);
+  const global = resolveHost(host);
+  const out = {} as Record<OverlayField, string>;
+  for (const key of OVERLAY_FIELDS) {
+    out[key] = env[OVERLAY_ENV[key]] ? global[key] : local.settings[key] ?? global[key];
+  }
+  return out;
+}
+
+/**
+ * `env` as credentials are read from it for `baseUrl`. HONCHO_API_KEY belongs to
+ * the global server (the one resolved without a repo-local file), like the
+ * global file's apiKey, so for any other server it is left out.
+ */
+function credentialEnv(env: Env, host: HonchoHost, baseUrl: string): Env {
+  return !env.HONCHO_API_KEY || baseUrl === resolveHost(host).baseUrl ? env : { ...env, HONCHO_API_KEY: undefined };
+}
+
+/**
+ * Whether a credential picked from ~/.honcho/config.json may be sent to
+ * `baseUrl`. Its API key goes only to the server it was saved for, as
+ * saveHost() drops the key when the server changes. pickCredential() returns an
+ * OAuth grant only for Honcho cloud, and credentialEnv() offers HONCHO_API_KEY
+ * only for the global server. Both base URLs are normalized.
+ */
+function globalCredentialFits(cred: Credential, host: HonchoHost, baseUrl: string): boolean {
+  return cred.source !== "apiKey" || baseUrl === resolveHost(host).baseUrl;
+}
+
+/** loadConfig() for a project with a repo-local config. */
+function loadLocalConfig(host: HonchoHost, local: LocalContext): HonchoCLAUDEConfig | null {
+  const settings = localSettingsFor(host, local);
+  const env = credentialEnv(honchoEnv(host), host, settings.baseUrl);
+  // A credential is only sent to the server it belongs to. The repo's own apiKey
+  // belongs to the server the file names (the global one when it names none), so
+  // HONCHO_BASE_URL pointing elsewhere leaves it unused. On the global server
+  // HONCHO_API_KEY overrides it, as it overrides any configured key. Otherwise the
+  // global credential, if it belongs to the server in use: a repo-local baseUrl
+  // naming another server needs its own apiKey.
+  const repoKey = settings.baseUrl === (local.settings.baseUrl ?? resolveHost(host).baseUrl) && local.settings.apiKey;
+  const ownKey = !env.HONCHO_API_KEY && repoKey;
+  const cred: Credential | null = ownKey
+    ? { token: ownKey, source: "apiKey" }
+    : pickCredential(readConfigFile(), { host, baseUrl: settings.baseUrl, env, legacy: LEGACY });
+  if (!cred) return null;
+  if (!ownKey && !globalCredentialFits(cred, host, settings.baseUrl)) return null;
+  const { token, ...authState } = cred;
+  return {
+    apiKey: token,
+    auth: { ...authState, host },
+    ...settings,
+    ...dashboardLink(host, settings.baseUrl, local),
+    localConfig: { path: local.path, credential: !!ownKey },
+  };
+}
+
+/**
+ * `config` with every value that came from the repo-local config put back to
+ * its global value, so saveConfig() never copies a project's override into
+ * ~/.honcho/config.json. A value the caller changed is kept.
+ */
+function withoutLocalValues(config: HonchoCLAUDEConfig, host: HonchoHost): HonchoCLAUDEConfig {
+  const local = getLocalContext();
+  if (!local) return config;
+  const global = resolveHost(host);
+  const out = { ...config };
+  for (const key of OVERLAY_FIELDS) {
+    const own = local.settings[key];
+    if (own !== undefined && out[key] === own) out[key] = global[key];
+  }
+  delete out.localConfig;
+  return out;
+}
+
+/**
+ * Why this project has no credential, when its repo-local config points at a
+ * server other than the global one without an apiKey of its own; else undefined.
+ */
+export function getLocalCredentialNotice(host: HonchoHost = getDetectedHost()): string | undefined {
+  const local = getLocalContext();
+  if (!local || loadLocalConfig(host, local)) return undefined;
+  const { baseUrl } = localSettingsFor(host, local);
+  const globalUrl = resolveHost(host).baseUrl;
+  if (baseUrl === globalUrl) return undefined;
+  const held = honchoEnv(host).HONCHO_API_KEY ? "HONCHO_API_KEY" : "the global credential";
+  return `${local.path} points this project at ${baseUrl} but has no apiKey for it. ` +
+    `Add "apiKey" to that file: ${held} is only sent to ${globalUrl}.`;
+}
+
+/** The API origin of ~/.honcho/config.json alone, ignoring any repo-local config. */
+export function getGlobalOrigin(host: HonchoHost = getDetectedHost()): string {
+  return resolveHost(host).baseUrl;
+}
+
+/** Settings this project's repo-local config overrides (empty without one). */
+export function getLocalOverrides(): OverlayField[] {
+  const local = getLocalContext();
+  return local ? OVERLAY_FIELDS.filter((k) => local.settings[k] !== undefined) : [];
+}
+
+/** False when this project's repo-local config sets `enabled: false`. */
+export function isHonchoEnabled(): boolean {
+  return getLocalContext()?.settings.enabled !== false;
+}
+
+/** False when this project's repo-local config sets `saveMessages: false` (or `enabled: false`). */
+export function isMessageSavingEnabled(): boolean {
+  const s = getLocalContext()?.settings;
+  return s?.enabled !== false && s?.saveMessages !== false;
 }

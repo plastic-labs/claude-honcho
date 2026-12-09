@@ -1,6 +1,7 @@
 import { Session, Peer } from "@honcho-ai/sdk";
-import { initHook, loadConfig, getSessionName, getCachedStdin, readStdinText, isLoggingEnabled } from "../config.js";
+import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, isLoggingEnabled, isMessageSavingEnabled } from "../config.js";
 import { createHonchoClient } from "../honcho-client.js";
+import { joinSharedSession } from "../skills/backfill.js";
 import { existsSync, readFileSync } from "fs";
 import { chunkContent, addMessagesBatched } from "../cache.js";
 import { logHook, logApiCall, setLogContext } from "../log.js";
@@ -127,6 +128,10 @@ export async function handleStop(): Promise<void> {
   if (!config) {
     process.exit(0);
   }
+  // A repo-local config can keep a project's messages out of Honcho.
+  if (!isMessageSavingEnabled()) {
+    process.exit(0);
+  }
 
   let hookInput: HookInput = {};
   try {
@@ -165,6 +170,8 @@ export async function handleStop(): Promise<void> {
 
   try {
     const honcho = await createHonchoClient(config);
+    await joinSharedSession(honcho, config.workspace, sessionName, getChatSessionName(hookInput.session_id), cwd)
+      .catch((e) => logHook("stop", `Could not join the shared session: ${e}`));
 
     // Local peer handle, no get-or-create hop (see postUserMessage in user-prompt.ts).
     const noEnsure = () => Promise.resolve();
