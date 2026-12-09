@@ -18,7 +18,7 @@ import {
   type Credential,
   type Env,
 } from "@honcho-ai/harness-plugin-core";
-import { getLocalContext, localSessionName, setLocalConfigContext, type LocalContext } from "./local-config.js";
+import { getContextCwd, getLocalContext, setLocalConfigContext, sharedSessionName, type LocalContext } from "./local-config.js";
 
 /** How 0.3.4 and earlier read the file; an unmigrated block is read and migrated through it. */
 const LEGACY = claudeHonchoReader;
@@ -306,10 +306,11 @@ export function getConfigIssues(host: HonchoHost = getDetectedHost()): string[] 
 
 /**
  * Keys this plugin wrote to its block in earlier versions and no longer reads.
- * Not `logging`: that stays as an off switch (see isLoggingEnabled).
+ * Not `logging`: that stays as an off switch (see isLoggingEnabled). Not
+ * `sessionStrategy` either: two of its values are read again (see globalSessionStrategy).
  */
 const DEAD_HOST_KEYS = [
-  "sessionStrategy", "sessionPeerPrefix", "sessions", "injection", "contextRefresh", "messageUpload",
+  "sessionPeerPrefix", "sessions", "injection", "contextRefresh", "messageUpload",
   "reasoningLevel", "statusline", "saveToolUse", "saveGitEvents", "redactPatterns", "rememberTool",
   "observationMode", "saveMessages", "enabled", "globalOverride", "linkedHosts",
 ];
@@ -337,9 +338,9 @@ export function getClaudeSettingsPath(): string {
  *  Hooks pass hookInput.session_id; the MCP server and skills read
  *  CLAUDE_CODE_SESSION_ID, which Claude Code sets for its child processes. */
 export function getSessionName(sessionId?: string): string | null {
-  // A repo-local config can put every chat in the project into one session.
-  const pinned = localSessionName(getLocalContext());
-  if (pinned) return sanitizeForSessionName(pinned);
+  // A repo-local config, or the global sessionStrategy, can put chats into one shared session.
+  const shared = sharedSessionName(getLocalContext(), getContextCwd(), getDetectedHost());
+  if (shared) return sanitizeForSessionName(shared);
   return getChatSessionName(sessionId);
 }
 

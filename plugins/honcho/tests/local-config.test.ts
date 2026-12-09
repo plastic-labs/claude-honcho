@@ -457,6 +457,112 @@ describe("sessions and scopes under a repo-local config", () => {
   });
 });
 
+describe("a global sessionStrategy", () => {
+  const globalFile = () => JSON.parse(readFileSync(process.env.HONCHO_CONFIG_PATH!, "utf-8"));
+  /** The global config of every test here, plus `extra` in its host block. */
+  function globalBlock(extra: Record<string, unknown>) {
+    writeJson(process.env.HONCHO_CONFIG_PATH!, {
+      hosts: { claude_code: { apiKey: "global-key", peerName: "alice", workspace: "global-ws", baseUrl: "http://honcho.lan:8000", schemaVersion: 2, ...extra } },
+    });
+  }
+  /** A git repository under the test root, with `sub` inside it; returns the repository. */
+  function repo(name: string, sub = "src"): string {
+    const dir = join(root, name);
+    gitInit(dir);
+    mkdirSync(join(dir, sub), { recursive: true });
+    return dir;
+  }
+
+  test("without it every chat keeps its own session, as before", () => {
+    setLocalConfigContext(join(repo("app"), "src"), HOST);
+    expect(getSessionName("Chat-1")).toBe("chat-1");
+    expect(getSessionScopes(join(root, "app", "src"))).toEqual(["app", machine]);
+  });
+
+  test("per-repo names the session after the nearest git repository, in any project", () => {
+    globalBlock({ sessionStrategy: "per-repo" });
+    setLocalConfigContext(join(repo("My Repo", "src/deep"), "src", "deep"), HOST);
+    expect(getSessionName("chat-1")).toBe("my-repo");
+    expect(getSessionName()).toBe("my-repo");
+    expect(getChatSessionName("chat-1")).toBe("chat-1");
+    // The repo scope is the repository's, as it was.
+    expect(getSessionScopes(join(root, "My Repo", "src", "deep"))).toEqual(["my-repo", machine]);
+
+    // Outside a repository: the working directory's own name.
+    mkdirSync(join(root, "scratch", "tmp"), { recursive: true });
+    setLocalConfigContext(join(root, "scratch", "tmp"), HOST);
+    expect(getSessionName("chat-1")).toBe("tmp");
+  });
+
+  test("per-directory names it after the working directory", () => {
+    globalBlock({ sessionStrategy: "per-directory" });
+    setLocalConfigContext(join(repo("shop", "web"), "web"), HOST);
+    expect(getSessionName("chat-1")).toBe("web");
+    setLocalConfigContext(join(root, "shop"), HOST);
+    expect(getSessionName("chat-1")).toBe("shop");
+  });
+
+  test("any other value, or no working directory, keeps one session per chat", () => {
+    const dir = repo("app");
+    for (const sessionStrategy of ["chat-instance", "git-branch", "PER-REPO", "", 7, null, ["per-repo"]]) {
+      globalBlock({ sessionStrategy });
+      setLocalConfigContext(dir, HOST);
+      expect(getSessionName("chat-1")).toBe("chat-1");
+    }
+    globalBlock({ sessionStrategy: "per-repo" });
+    setLocalConfigContext(null, HOST);
+    expect(getSessionName("chat-1")).toBe("chat-1");
+  });
+
+  test("a project's own config decides first, and inherits the global strategy otherwise", () => {
+    globalBlock({ sessionStrategy: "per-repo" });
+    // A pinned name wins.
+    const pinned = project("pinned", { sessionName: "Team Notes" });
+    gitInit(pinned);
+    setLocalConfigContext(pinned, HOST);
+    expect(getSessionName("chat-1")).toBe("team-notes");
+    // Its own strategy wins.
+    const own = project("own", { sessionStrategy: "per-directory" });
+    gitInit(join(own, "api"));
+    setLocalConfigContext(join(own, "api"), HOST);
+    expect(getSessionName("chat-1")).toBe("own");
+    // A project can go back to one session per chat.
+    const perChat = project("per-chat", { sessionStrategy: "chat-instance" });
+    gitInit(perChat);
+    setLocalConfigContext(perChat, HOST);
+    expect(getSessionName("chat-1")).toBe("chat-1");
+    // A project that only changes the workspace follows the global strategy inside its own tree,
+    // session and repo scope alike, exactly as if its file had set it.
+    const mono = project("mono", { workspace: "mono-ws" });
+    gitInit(join(mono, "api"));
+    mkdirSync(join(mono, "notes"), { recursive: true });
+    setLocalConfigContext(join(mono, "api"), HOST);
+    expect(getSessionName("chat-1")).toBe("api");
+    expect(loadConfig()!.workspace).toBe("mono-ws");
+    setLocalConfigContext(join(mono, "notes"), HOST);
+    expect(getSessionName("chat-1")).toBe("mono");
+    expect(getSessionScopes(join(mono, "api"))).toEqual(["api", machine]);
+    expect(getSessionScopes(join(mono, "notes"))).toEqual(["mono", machine]);
+  });
+
+  test("the setting survives migration and saving", async () => {
+    // A 0.3.x file with the strategy in its host block.
+    writeJson(process.env.HONCHO_CONFIG_PATH!, {
+      apiKey: "old-key", peerName: "alice", endpoint: { baseUrl: "http://honcho.lan:8000" },
+      hosts: { claude_code: { workspace: "ws", sessionStrategy: "per-repo", reasoningLevel: "medium" } },
+    });
+    await migrateConfig();
+    expect(globalFile().hosts.claude_code).toMatchObject({ sessionStrategy: "per-repo", baseUrl: "http://honcho.lan:8000", schemaVersion: 2 });
+    // Settings 0.4 no longer reads still go.
+    expect(globalFile().hosts.claude_code).not.toHaveProperty("reasoningLevel");
+    setLocalConfigContext(repo("app"), HOST);
+    expect(getSessionName("chat-1")).toBe("app");
+
+    await saveConfig({ ...loadConfig()!, peerName: "bob" }, "peerName");
+    expect(globalFile().hosts.claude_code).toMatchObject({ peerName: "bob", sessionStrategy: "per-repo" });
+  });
+});
+
 describe("importing under repo-local configs", () => {
   function transcript(dir: string, id: string, cwd: string, text: string): string {
     const path = join(root, "transcripts", dir, `${id}.jsonl`);
@@ -493,6 +599,21 @@ describe("importing under repo-local configs", () => {
     const a = transcript("g", "chat-a", "/work/app", "first");
     const { groups } = groupIntoSessions([{ path: a, mtimeMs: 1 }]);
     expect([...groups.keys()]).toEqual(["chat-a"]);
+  });
+
+  test("under a global sessionStrategy, imported chats go to the session live chats use", () => {
+    writeJson(process.env.HONCHO_CONFIG_PATH!, {
+      hosts: { claude_code: { apiKey: "global-key", peerName: "alice", workspace: "global-ws", baseUrl: "http://honcho.lan:8000", schemaVersion: 2, sessionStrategy: "per-repo" } },
+    });
+    const app = join(root, "app");
+    gitInit(app);
+    mkdirSync(join(app, "src"), { recursive: true });
+    const a = transcript("r", "chat-a", app, "first");
+    const b = transcript("r", "chat-b", join(app, "src"), "second");
+    // A folder that no longer exists has no repository to find: its own name is used.
+    const c = transcript("r", "chat-c", "/gone/old-project", "third");
+    const { groups } = groupIntoSessions([a, b, c].map((path) => ({ path, mtimeMs: 1 })));
+    expect([...groups.values()].map((g) => [g.name, g.messages.length, g.shared])).toEqual([["app", 4, true], ["old-project", 2, true]]);
   });
 });
 

@@ -145,7 +145,21 @@ Each Claude Code chat maps to one Honcho session whose id is the Claude Code ses
 
 New sessions also join two Honcho scopes: one named after the git repository (worktrees share the main repo's name; outside git, the directory name) and one named after the machine's hostname. Use them to query memory from just one project or one machine.
 
-A repository's `.honcho/config.json` can put all of a project's chats into one session (see [Per-Project Configuration](#per-project-configuration)). For any other layout, connect to Honcho through the [Honcho MCP server](https://mcp.honcho.dev) and manage sessions yourself.
+To have chats share a session instead, set `sessionStrategy` in the `claude_code` block of `~/.honcho/config.json`. It applies in every project:
+
+```jsonc
+{ "hosts": { "claude_code": { /* your other settings */ "sessionStrategy": "per-repo" } } }
+```
+
+| `sessionStrategy` | Session |
+| --- | --- |
+| `"per-repo"` | One per git repository, named after the repository's folder (lowercased), from any folder inside it. A worktree or submodule is its own repository. Outside a repository, the working directory's name. |
+| `"per-directory"` | One per working directory, named after that folder. A chat that moves to another folder writes to that folder's session. |
+| unset, or anything else | One per chat, as above. |
+
+The session's scopes do not change. 0.4.0 removed this setting; these two values are read again, and a setting left in the block by 0.3.x takes effect as before. Names are used as written: 0.3.x put your peer name in front (`alice-myrepo`), 0.4 does not.
+
+A repository's `.honcho/config.json` can set its own `sessionStrategy`, or pin one `sessionName`, for that project (see [Per-Project Configuration](#per-project-configuration)). For any other layout, connect to Honcho through the [Honcho MCP server](https://mcp.honcho.dev) and manage sessions yourself.
 
 ### Per-Project Configuration
 
@@ -173,7 +187,7 @@ A repository can hold its own `.honcho/config.json` to change the settings for e
 | `workspace`, `peerName`, `aiPeer`, `baseUrl`, `apiKey` | Replace the global setting for this project. Set `apiKey` only for a different server, and keep that file out of git (add `.honcho/` to `.gitignore`). |
 | `dashboardUrl` | The session link for a server of the project's own (see [Linking your own dashboard](#linking-your-own-dashboard)). Ignored unless the file's `baseUrl` names a server other than your global one. |
 | `sessionName` | Every chat in the project writes to this one session instead of its own. |
-| `sessionStrategy` | `"per-repo"`: one session per git repository under the project, named after its directory. `"per-directory"`: one session named after the project root. |
+| `sessionStrategy` | `"per-repo"`: one session per git repository under the project, named after its directory. `"per-directory"`: one session named after the project root. Unset, the project follows the global `sessionStrategy` the same way; any other value, such as `"chat-instance"`, keeps one session per chat here. |
 | `splitSubmodules` | `true`: a git repository nested inside the project (a submodule) gets its own repo scope, and its own session under `"per-directory"`. |
 | `saveMessages` | `false`: the project's messages are not uploaded, live or by `/honcho import`. |
 | `enabled` | `false`: the plugin's hooks do nothing in the project. |

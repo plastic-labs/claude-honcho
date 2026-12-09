@@ -30,7 +30,7 @@ import { addMessagesBatched, chunkContent } from "../cache.js";
 import { createHonchoClient, openSession } from "../honcho-client.js";
 import { parseTranscriptForBackfill, findTranscripts, transcriptCwd, type ParsedMessage } from "./transcript-parse.js";
 import { getSessionScopes } from "../git.js";
-import { localContextFor, localSessionName, setLocalConfigContext, type LocalContext } from "../local-config.js";
+import { localContextFor, setLocalConfigContext, sharedSessionName, type LocalContext } from "../local-config.js";
 import * as s from "../styles.js";
 import { join, basename } from "path";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "fs";
@@ -135,7 +135,7 @@ export function groupIntoSessions(
       live.add(chatName);
       continue;
     }
-    const pinned = localSessionName(target?.local ?? null, cwd);
+    const pinned = sharedSessionName(target?.local ?? null, cwd, getDetectedHost());
     const name = pinned ? sanitizeForSessionName(pinned) : chatName;
     const key = target ? `${target.key}\u0000${name}` : name;
     let group = groups.get(key);

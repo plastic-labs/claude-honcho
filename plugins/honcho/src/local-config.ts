@@ -17,7 +17,7 @@
 import { existsSync, readFileSync } from "fs";
 import { homedir } from "os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "path";
-import { configPath, normalizeBaseUrl } from "@honcho-ai/harness-plugin-core";
+import { claudeHonchoReader, configPath, effectiveBlock, normalizeBaseUrl, readConfigFile } from "@honcho-ai/harness-plugin-core";
 
 /** Settings a repo-local file can set. Everything is optional; unset falls back to the global config. */
 export interface LocalSettings {
@@ -33,7 +33,8 @@ export interface LocalSettings {
   /**
    * `per-repo`: one session per git repository under the project (worktrees
    * and submodules by their own directory). `per-directory`: one session for
-   * the project root. Anything else: the plugin's default, one session per chat.
+   * the project root. Anything else: one session per chat. Unset (with no
+   * `sessionName`), the global config's `sessionStrategy` applies.
    */
   sessionStrategy?: string;
   /** Give each git repository nested in the project (a submodule) its own repo scope / session. */
@@ -131,7 +132,14 @@ export function localContextFor(cwd: string | null | undefined, host: string): L
   const path = join(dir, "config.json");
   try {
     const file = JSON.parse(readFileSync(path, "utf-8"));
-    return { dir, path, root: dirname(dir), cwd: resolve(cwd), settings: readLocalSettings(file, host) };
+    const settings = readLocalSettings(file, host);
+    // The global strategy is the default for a project that names no session of
+    // its own: it then names sessions and scopes exactly as if the file had set it.
+    if (!settings.sessionName && !settings.sessionStrategy) {
+      const inherited = globalSessionStrategy(host);
+      if (inherited) settings.sessionStrategy = inherited;
+    }
+    return { dir, path, root: dirname(dir), cwd: resolve(cwd), settings };
   } catch {
     // Malformed: ignore it, as before this file existed.
     return null;
@@ -141,10 +149,17 @@ export function localContextFor(cwd: string | null | undefined, host: string): L
 // The working directory this process runs for (a hook's cwd, the MCP server's
 // launch directory, a pane runner's session cwd), registered once at startup.
 let _context: LocalContext | null = null;
+let _cwd: string | null = null;
 
 /** Register the working directory whose repo-local config applies to this process. */
 export function setLocalConfigContext(cwd: string | null | undefined, host: string): void {
   _context = localContextFor(cwd, host);
+  _cwd = cwd ? resolve(cwd) : null;
+}
+
+/** The working directory registered for this process, or null. */
+export function getContextCwd(): string | null {
+  return _cwd;
 }
 
 /** The repo-local config registered for this process, or null. */
@@ -195,6 +210,40 @@ export function projectAnchorDir(ctx: LocalContext, cwd: string = ctx.cwd): stri
 export function projectScopeDir(cwd: string, host: string): string | null {
   const ctx = localContextFor(cwd, host);
   return ctx ? projectAnchorDir(ctx, cwd) : null;
+}
+
+/** How the global config's `sessionStrategy` names a session that chats share. */
+export type SessionStrategy = "per-repo" | "per-directory";
+
+/**
+ * `sessionStrategy` from this host's block of the global config, for every
+ * project that names no session of its own; undefined (one session per chat)
+ * when it is unset or any other value. 0.3.x had it with more values; 0.4.0
+ * dropped it, and these two are read again.
+ */
+export function globalSessionStrategy(host: string): SessionStrategy | undefined {
+  try {
+    const value: unknown = effectiveBlock(readConfigFile(), host, claudeHonchoReader).sessionStrategy;
+    return value === "per-repo" || value === "per-directory" ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The session every chat in `cwd` shares, unsanitized, or null for one session
+ * per chat. A repo-local config decides for its project (its own `sessionName`
+ * or `sessionStrategy`, else the global strategy it inherited). Without one the
+ * global strategy names it: `per-repo` after the nearest git repository at or
+ * above `cwd` (the directory itself outside a repository), `per-directory`
+ * after `cwd`.
+ */
+export function sharedSessionName(ctx: LocalContext | null, cwd: string | null | undefined, host: string): string | null {
+  if (ctx) return localSessionName(ctx, cwd ?? undefined);
+  const strategy = globalSessionStrategy(host);
+  if (!strategy || !cwd) return null;
+  const dir = resolve(cwd);
+  return basename(strategy === "per-repo" ? findNearestGitRoot(dir) ?? dir : dir);
 }
 
 /**
