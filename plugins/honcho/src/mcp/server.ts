@@ -23,6 +23,7 @@ import {
   getPluginVersion,
   refreshCredential,
   getLocalOverrides,
+  getLocalCredentialNotice,
 } from "../config.js";
 import { getLocalContext, setLocalConfigContext } from "../local-config.js";
 import { setClientApiKey } from "../honcho-client.js";
@@ -167,6 +168,8 @@ function handleGetConfig() {
       (fields.length ? ` and sets ${fields.join(", ")}` : "") +
       `. Edit that file to change this project's settings.`
     );
+    const notice = getLocalCredentialNotice();
+    if (notice) warnings.push(notice);
   }
 
   // Pre-render the status card
@@ -363,6 +366,12 @@ const NOT_CONFIGURED_RESULT = {
   isError: true,
 };
 
+/** NOT_CONFIGURED_RESULT, or why this project's repo-local server has no credential. */
+function notConfiguredResult() {
+  const notice = getLocalCredentialNotice();
+  return notice ? { content: [{ type: "text", text: notice }], isError: true } : NOT_CONFIGURED_RESULT;
+}
+
 interface HonchoClients {
   config: HonchoCLAUDEConfig;
   honcho: Honcho;
@@ -390,7 +399,8 @@ function createClients(): HonchoClients | null {
 export async function runMcpServer(): Promise<void> {
   setDetectedHost("claude_code");
   // The project Claude Code launched this server for; its repo-local config, if any, applies.
-  setLocalConfigContext(process.env.CLAUDE_PROJECT_DIR || process.cwd(), "claude_code");
+  const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  setLocalConfigContext(projectDir, "claude_code");
   // Without a key the server still starts; every tool answers with setup
   // instructions until a config appears, then the clients are built on first use.
   let clients = createClients();
@@ -579,9 +589,12 @@ export async function runMcpServer(): Promise<void> {
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
 
+    // Still unconnected: read the repo-local file again, so the apiKey a notice
+    // asked for takes effect without a restart, as a new global config does.
+    if (!clients) setLocalConfigContext(projectDir, "claude_code");
     clients ??= createClients();
     if (!clients) {
-      return NOT_CONFIGURED_RESULT;
+      return notConfiguredResult();
     }
     const { config, honcho, honchoDialectic } = clients;
     // A hook may have refreshed the OAuth grant since the last call, which

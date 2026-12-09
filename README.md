@@ -164,17 +164,33 @@ A repository can hold its own `.honcho/config.json` to change the settings for e
 ```
 
 - **Overlay, not replacement.** Only the fields the file sets change. The credential, server and everything else come from `~/.honcho/config.json`, so the file holds no secrets and can be committed. It has the same shape as the global file (a `hosts.claude_code` block or flat fields). `HONCHO_*` environment variables still win.
+- **A key stays with its server.** A project can use its own Honcho server, for example a team or self-hosted instance, by setting `baseUrl` and `apiKey` together. Your own credential, the global API key or `HONCHO_API_KEY`, is only ever sent to the global server (the one `HONCHO_BASE_URL` or `~/.honcho/config.json` names), the same rule `/honcho set baseUrl` follows when it drops a key on a server change. So a `baseUrl` that names another server without its own `apiKey` leaves the project unconnected, and session start, `/honcho status`, `/honcho setup` and the MCP tools say which file to fix. The file's `apiKey` likewise goes only to the server the file names: if `HONCHO_BASE_URL` points somewhere else, the project uses that server with your own credential. A Honcho cloud sign-in still applies to a project that points at Honcho cloud.
 - **Nearest file wins.** The plugin walks up from the working directory to the closest `.honcho/config.json` (never `~/.honcho` itself), so one file at the root covers every subfolder and another file can carve out a subtree. The hooks, the MCP server, `/honcho` and `/honcho import` all honor it.
 - **Read-only.** The plugin never writes the file. `/honcho set` and `set_config` refuse a field it sets, and nothing from it is ever copied into the global config. `/honcho status` and `get_config` show when one is active.
 
 | Field | Effect |
 | --- | --- |
-| `workspace`, `peerName`, `aiPeer`, `baseUrl`, `apiKey` | Replace the global setting for this project. Set `apiKey` only for a different server, and keep that file out of git. |
+| `workspace`, `peerName`, `aiPeer`, `baseUrl`, `apiKey` | Replace the global setting for this project. Set `apiKey` only for a different server, and keep that file out of git (add `.honcho/` to `.gitignore`). |
 | `sessionName` | Every chat in the project writes to this one session instead of its own. |
 | `sessionStrategy` | `"per-repo"`: one session per git repository under the project, named after its directory. `"per-directory"`: one session named after the project root. |
 | `splitSubmodules` | `true`: a git repository nested inside the project (a submodule) gets its own repo scope, and its own session under `"per-directory"`. |
 | `saveMessages` | `false`: the project's messages are not uploaded, live or by `/honcho import`. |
 | `enabled` | `false`: the plugin's hooks do nothing in the project. |
+
+A project on its own server, with its key kept out of git:
+
+```jsonc
+// <repo>/.honcho/config.json   (listed in the repo's .gitignore)
+{
+  "hosts": {
+    "claude_code": {
+      "baseUrl": "http://10.0.0.5:8000",
+      "apiKey": "hch-...",
+      "workspace": "client-work"
+    }
+  }
+}
+```
 
 A session in the project joins the project's repo scope, named after the project root (the folder holding `.honcho/`), so subfolders don't each get their own. A session shared by several chats joins only the scopes it isn't in yet, because sending scopes for a session that already has messages queues a backfill of all of them.
 

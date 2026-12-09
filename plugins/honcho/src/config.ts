@@ -371,8 +371,12 @@ export async function refreshCredential(config: HonchoCLAUDEConfig): Promise<voi
   // A repo-local apiKey is the credential as written; the global grant must not replace it.
   if (config.localConfig?.credential) return;
   const host = config.auth?.host ?? getDetectedHost();
-  const cred = await ensureFreshCredential({ path: configPath(), host, baseUrl: config.baseUrl, env: honchoEnv(host as HonchoHost), legacy: LEGACY });
+  const hostEnv = honchoEnv(host as HonchoHost);
+  const env = config.localConfig ? credentialEnv(hostEnv, host as HonchoHost, config.baseUrl) : hostEnv;
+  const cred = await ensureFreshCredential({ path: configPath(), host, baseUrl: config.baseUrl, env, legacy: LEGACY });
   if (!cred) return;
+  // Under a repo-local server, never swap in a global key that belongs to another server.
+  if (config.localConfig && !globalCredentialFits(cred, host as HonchoHost, config.baseUrl)) return;
   const { token, ...authState } = cred;
   config.apiKey = token;
   config.auth = { ...authState, host };
@@ -463,17 +467,43 @@ function localSettingsFor(host: HonchoHost, local: LocalContext): Record<Overlay
   return out;
 }
 
+/**
+ * `env` as credentials are read from it for `baseUrl`. HONCHO_API_KEY belongs to
+ * the global server (the one resolved without a repo-local file), like the
+ * global file's apiKey, so for any other server it is left out.
+ */
+function credentialEnv(env: Env, host: HonchoHost, baseUrl: string): Env {
+  return !env.HONCHO_API_KEY || baseUrl === resolveHost(host).baseUrl ? env : { ...env, HONCHO_API_KEY: undefined };
+}
+
+/**
+ * Whether a credential picked from ~/.honcho/config.json may be sent to
+ * `baseUrl`. Its API key goes only to the server it was saved for, as
+ * saveHost() drops the key when the server changes. pickCredential() returns an
+ * OAuth grant only for Honcho cloud, and credentialEnv() offers HONCHO_API_KEY
+ * only for the global server. Both base URLs are normalized.
+ */
+function globalCredentialFits(cred: Credential, host: HonchoHost, baseUrl: string): boolean {
+  return cred.source !== "apiKey" || baseUrl === resolveHost(host).baseUrl;
+}
+
 /** loadConfig() for a project with a repo-local config. */
 function loadLocalConfig(host: HonchoHost, local: LocalContext): HonchoCLAUDEConfig | null {
-  const env = honchoEnv(host);
   const settings = localSettingsFor(host, local);
-  // The repo's own apiKey, unless HONCHO_API_KEY overrides it as it overrides any
-  // configured key; otherwise the global credential for the server in use.
-  const ownKey = !env.HONCHO_API_KEY && local.settings.apiKey;
+  const env = credentialEnv(honchoEnv(host), host, settings.baseUrl);
+  // A credential is only sent to the server it belongs to. The repo's own apiKey
+  // belongs to the server the file names (the global one when it names none), so
+  // HONCHO_BASE_URL pointing elsewhere leaves it unused. On the global server
+  // HONCHO_API_KEY overrides it, as it overrides any configured key. Otherwise the
+  // global credential, if it belongs to the server in use: a repo-local baseUrl
+  // naming another server needs its own apiKey.
+  const repoKey = settings.baseUrl === (local.settings.baseUrl ?? resolveHost(host).baseUrl) && local.settings.apiKey;
+  const ownKey = !env.HONCHO_API_KEY && repoKey;
   const cred: Credential | null = ownKey
     ? { token: ownKey, source: "apiKey" }
     : pickCredential(readConfigFile(), { host, baseUrl: settings.baseUrl, env, legacy: LEGACY });
   if (!cred) return null;
+  if (!ownKey && !globalCredentialFits(cred, host, settings.baseUrl)) return null;
   const { token, ...authState } = cred;
   return {
     apiKey: token,
@@ -499,6 +529,26 @@ function withoutLocalValues(config: HonchoCLAUDEConfig, host: HonchoHost): Honch
   }
   delete out.localConfig;
   return out;
+}
+
+/**
+ * Why this project has no credential, when its repo-local config points at a
+ * server other than the global one without an apiKey of its own; else undefined.
+ */
+export function getLocalCredentialNotice(host: HonchoHost = getDetectedHost()): string | undefined {
+  const local = getLocalContext();
+  if (!local || loadLocalConfig(host, local)) return undefined;
+  const { baseUrl } = localSettingsFor(host, local);
+  const globalUrl = resolveHost(host).baseUrl;
+  if (baseUrl === globalUrl) return undefined;
+  const held = honchoEnv(host).HONCHO_API_KEY ? "HONCHO_API_KEY" : "the global credential";
+  return `${local.path} points this project at ${baseUrl} but has no apiKey for it. ` +
+    `Add "apiKey" to that file: ${held} is only sent to ${globalUrl}.`;
+}
+
+/** The API origin of ~/.honcho/config.json alone, ignoring any repo-local config. */
+export function getGlobalOrigin(host: HonchoHost = getDetectedHost()): string {
+  return resolveHost(host).baseUrl;
 }
 
 /** Settings this project's repo-local config overrides (empty without one). */

@@ -1,6 +1,6 @@
 // Pane data for hooks/register.tsx, which has no Node. Prints one JSON object.
 import { HonchoError, type Honcho } from "@honcho-ai/sdk";
-import { loadConfig, getSessionName, getDetectedHost } from "../config.js";
+import { loadConfig, getSessionName, getDetectedHost, getLocalCredentialNotice } from "../config.js";
 import { setLocalConfigContext } from "../local-config.js";
 import { createHonchoClient } from "../honcho-client.js";
 import { honchoSessionUrl } from "../styles.js";
@@ -10,7 +10,7 @@ type Reply = { ok: true; [k: string]: unknown } | { ok: false; status?: number; 
 
 async function overview(): Promise<Reply> {
   const config = loadConfig();
-  if (!config) return { ok: false, error: "Honcho is not configured; run /honcho setup" };
+  if (!config) return { ok: false, error: getLocalCredentialNotice() ?? "Honcho is not configured; run /honcho setup" };
   const sessionName = getSessionName();
   try {
     const peer = await (await createHonchoClient(config)).peer(config.peerName);
@@ -31,7 +31,7 @@ async function overview(): Promise<Reply> {
 // Dream history (Representation History). The pane renders the API's JSON as is.
 async function dreams(read: (honcho: Honcho) => Promise<unknown>): Promise<Reply> {
   const config = loadConfig();
-  if (!config) return { ok: false, error: "Honcho is not configured; run /honcho setup" };
+  if (!config) return { ok: false, error: getLocalCredentialNotice() ?? "Honcho is not configured; run /honcho setup" };
   try {
     const data = await read(await createHonchoClient(config, { timeout: 15000 }));
     return { ok: true, workspace: config.workspace, peer: config.peerName, data };
@@ -47,8 +47,12 @@ export async function run(cmd?: string, arg?: string): Promise<void> {
   // Runs in the session's working directory: its repo-local config applies.
   setLocalConfigContext(process.cwd(), getDetectedHost());
   const peerName = loadConfig()?.peerName;
+  // Setup and sign-in write the global config, which cannot connect a project
+  // whose repo-local server has no credential: name the file to fix instead.
+  const unfixable = /^(setup|signin)-/.test(cmd ?? "") ? getLocalCredentialNotice() : undefined;
   const reply =
-    cmd === "overview" ? await overview()
+    unfixable ? { ok: false, error: unfixable }
+    : cmd === "overview" ? await overview()
     : cmd === "dreams-list"
       ? await dreams(async (honcho) => ({ items: (await honcho.dreams({ observed: peerName, page: 1, size: 20 })).items }))
     : cmd === "dreams-get" && arg ? await dreams((honcho) => honcho.getDream(arg))

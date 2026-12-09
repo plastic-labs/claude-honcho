@@ -10,6 +10,7 @@ import {
   saveHostApiKey,
   describeAuth,
   getConfiguredOrigin,
+  getGlobalOrigin,
   type HonchoCLAUDEConfig,
 } from "../config.js";
 import { createHonchoClient } from "../honcho-client.js";
@@ -67,7 +68,9 @@ export async function state(): Promise<Record<string, unknown>> {
     .map(([h, b]) => ({ host: h, peerName: b.peerName as string }));
   return {
     connected: !!config,
-    canSignIn: isCloud(getConfiguredOrigin()),
+    // Signing in makes Honcho cloud the global server (saveGrant drops the block's key
+    // and URL), so a project on cloud does not offer it over a self-hosted global config.
+    canSignIn: isCloud(getConfiguredOrigin()) && isCloud(getGlobalOrigin()),
     hasName: typeof hosts.claude_code?.peerName === "string" || !!process.env.HONCHO_PEER_NAME,
     suggestedName: suggestPeerName(file),
     others,

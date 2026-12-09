@@ -1,5 +1,5 @@
 import type { Honcho } from "@honcho-ai/sdk";
-import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, getAuthNotice, migrateConfig, type HonchoCLAUDEConfig } from "../config.js";
+import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, getAuthNotice, getLocalCredentialNotice, migrateConfig, type HonchoCLAUDEConfig } from "../config.js";
 import { isLiveSession, recordLiveSession } from "../skills/backfill.js";
 import { createHonchoClient, openSession } from "../honcho-client.js";
 import { renderSessionStart } from "../injection.js";
@@ -55,7 +55,8 @@ export async function handleSessionStart(): Promise<void> {
   const migrated = await migrateConfig();
   const config = loadConfig();
   if (!config) {
-    console.log(JSON.stringify({ systemMessage: "[honcho] Not configured. Run /honcho setup to connect Honcho memory." }));
+    const notice = getLocalCredentialNotice();
+    console.log(JSON.stringify({ systemMessage: notice ? `[honcho] ${notice}` : "[honcho] Not configured. Run /honcho setup to connect Honcho memory." }));
     process.exit(0);
   }
 

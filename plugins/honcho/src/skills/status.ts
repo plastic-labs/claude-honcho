@@ -4,7 +4,7 @@
  */
 import type { Page, Conclusion } from "@honcho-ai/sdk";
 import type { QueueStatus } from "@honcho-ai/sdk";
-import { loadConfig, getEndpointInfo, getSessionName, describeAuth, getAuthNotice, getDetectedHost, getLocalOverrides, isHonchoEnabled, isMessageSavingEnabled } from "../config.js";
+import { loadConfig, getEndpointInfo, getSessionName, describeAuth, getAuthNotice, getDetectedHost, getLocalCredentialNotice, getLocalOverrides, isHonchoEnabled, isMessageSavingEnabled } from "../config.js";
 import { getLocalContext, setLocalConfigContext } from "../local-config.js";
 import { createHonchoClient } from "../honcho-client.js";
 import * as s from "../styles.js";
@@ -18,8 +18,9 @@ export async function status(): Promise<void> {
 
   const config = loadConfig();
   if (!config) {
-    console.log(s.warn("Not configured"));
-    console.log(s.dim("Run /honcho setup to sign in, or set the HONCHO_API_KEY environment variable"));
+    const notice = getLocalCredentialNotice();
+    console.log(s.warn(notice ? "No credential for this project's server" : "Not configured"));
+    console.log(s.dim(notice ?? "Run /honcho setup to sign in, or set the HONCHO_API_KEY environment variable"));
     return;
   }
 

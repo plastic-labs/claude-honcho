@@ -1,15 +1,18 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execSync } from "child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { execSync, spawn } from "child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { hostname, tmpdir } from "os";
 import { join } from "path";
+import { Readable } from "stream";
 import {
-  getChatSessionName, getConfiguredOrigin, getLocalOverrides, getSessionName, isHonchoEnabled,
+  getChatSessionName, getConfiguredOrigin, getLocalCredentialNotice, getLocalOverrides, getSessionName, isHonchoEnabled,
   isMessageSavingEnabled, loadConfig, loadGlobalConfig, refreshCredential, saveConfig, describeAuth,
 } from "../src/config";
 import { findLocalConfigDir, getLocalContext, readLocalSettings, setLocalConfigContext } from "../src/local-config";
 import { getSessionScopes } from "../src/git";
 import { groupIntoSessions, type ImportTarget } from "../src/skills/backfill";
+import { run as runPane } from "../src/skills/pane";
+import { state as setupState } from "../src/skills/setup";
 import { transcriptCwd } from "../src/skills/transcript-parse";
 
 const HOST = "claude_code";
@@ -108,6 +111,123 @@ describe("config overlay", () => {
     expect(describeAuth(cfg)).toContain(".honcho/config.json");
   });
 
+  test("the global key goes only to the global server; another server needs the repo's own key", () => {
+    const p = project("elsewhere", { baseUrl: "http://other.lan:9000", workspace: "w" });
+    setLocalConfigContext(p, HOST);
+    expect(loadConfig()).toBeNull();
+    expect(getLocalCredentialNotice()).toBe(
+      `${join(p, ".honcho", "config.json")} points this project at http://other.lan:9000 but has no apiKey for it. ` +
+      `Add "apiKey" to that file: the global credential is only sent to http://honcho.lan:8000.`,
+    );
+
+    // The global server, spelled differently, still gets the global key.
+    writeJson(join(p, ".honcho", "config.json"), { baseUrl: "http://HONCHO.lan:8000/", workspace: "w" });
+    setLocalConfigContext(p, HOST);
+    expect(loadConfig()).toMatchObject({ apiKey: "global-key", baseUrl: "http://honcho.lan:8000", workspace: "w" });
+    expect(getLocalCredentialNotice()).toBeUndefined();
+
+    // With its own key, the other server is used with that key.
+    writeJson(join(p, ".honcho", "config.json"), { baseUrl: "http://other.lan:9000", apiKey: "repo-key" });
+    setLocalConfigContext(p, HOST);
+    expect(loadConfig()).toMatchObject({ apiKey: "repo-key", baseUrl: "http://other.lan:9000" });
+  });
+
+  test("HONCHO_API_KEY goes only to the global server too", async () => {
+    process.env.HONCHO_API_KEY = "env-key";
+    // A server only the repo file names gets neither the env key nor the global key.
+    const p = project("elsewhere", { baseUrl: "http://other.lan:9000", workspace: "w" });
+    setLocalConfigContext(p, HOST);
+    expect(loadConfig()).toBeNull();
+    expect(getLocalCredentialNotice()).toContain(`Add "apiKey" to that file: HONCHO_API_KEY is only sent to http://honcho.lan:8000.`);
+
+    // There the repo's own key is the credential, and a refresh keeps it.
+    writeJson(join(p, ".honcho", "config.json"), { baseUrl: "http://other.lan:9000", apiKey: "repo-key" });
+    setLocalConfigContext(p, HOST);
+    const own = loadConfig()!;
+    expect(own).toMatchObject({ apiKey: "repo-key", baseUrl: "http://other.lan:9000" });
+    await refreshCredential(own);
+    expect(own.apiKey).toBe("repo-key");
+
+    // On the global server it overrides any configured key, the repo's included, as without a repo-local file.
+    writeJson(join(p, ".honcho", "config.json"), { workspace: "w", apiKey: "repo-key" });
+    setLocalConfigContext(p, HOST);
+    expect(loadConfig()).toMatchObject({ apiKey: "env-key", baseUrl: "http://honcho.lan:8000", workspace: "w" });
+
+    // HONCHO_BASE_URL names the global server, so env sets both and still wins.
+    process.env.HONCHO_BASE_URL = "http://env.lan:7000";
+    writeJson(join(p, ".honcho", "config.json"), { baseUrl: "http://other.lan:9000", workspace: "w" });
+    setLocalConfigContext(p, HOST);
+    expect(loadConfig()).toMatchObject({ apiKey: "env-key", baseUrl: "http://env.lan:7000", workspace: "w" });
+  });
+
+  test("a repo apiKey stays with the repo's server when HONCHO_BASE_URL points elsewhere", () => {
+    process.env.HONCHO_BASE_URL = "http://env.lan:7000";
+    // Env wins the server. The key written for team.lan is not sent there; the credential is the default path's.
+    setLocalConfigContext(project("team", { baseUrl: "http://team.lan:9000", apiKey: "team-key", workspace: "w" }), HOST);
+    const cfg = loadConfig()!;
+    expect(cfg).toMatchObject({ apiKey: "global-key", baseUrl: "http://env.lan:7000", workspace: "w" });
+    expect(cfg.localConfig?.credential).toBe(false);
+
+    // A repo key with no server of its own is for the global server, wherever env puts that.
+    setLocalConfigContext(project("keyonly", { apiKey: "repo-key" }), HOST);
+    expect(loadConfig()).toMatchObject({ apiKey: "repo-key", baseUrl: "http://env.lan:7000" });
+  });
+
+  test("a cloud sign-in still applies to a repo-local cloud server; refreshing never swaps in a key for another server", async () => {
+    writeJson(process.env.HONCHO_CONFIG_PATH!, {
+      hosts: { claude_code: {
+        apiKey: "global-key", baseUrl: "http://honcho.lan:8000", schemaVersion: 2,
+        oauth: { accessToken: "cloud-token", refreshToken: "r", accessExpiresAt: Date.now() / 1000 + 3600, clientId: "c", scope: "s" },
+      } },
+    });
+    // HONCHO_API_KEY belongs to the global server, so it does not displace the grant on cloud.
+    process.env.HONCHO_API_KEY = "env-key";
+    setLocalConfigContext(project("cloud", { baseUrl: "https://api.honcho.dev" }), HOST);
+    const cloud = loadConfig()!;
+    expect(cloud).toMatchObject({ apiKey: "cloud-token", baseUrl: "https://api.honcho.dev" });
+    await refreshCredential(cloud);
+    expect(cloud.apiKey).toBe("cloud-token");
+    delete process.env.HONCHO_API_KEY;
+
+    // A long-lived process: the global config moves to another server after this config loaded.
+    setLocalConfigContext(project("same", { baseUrl: "http://honcho.lan:8000", workspace: "w" }), HOST);
+    const cfg = loadConfig()!;
+    expect(cfg.apiKey).toBe("global-key");
+    writeJson(process.env.HONCHO_CONFIG_PATH!, {
+      hosts: { claude_code: { apiKey: "moved-key", baseUrl: "http://moved.lan:8000", schemaVersion: 2 } },
+    });
+    await refreshCredential(cfg);
+    expect(cfg).toMatchObject({ apiKey: "global-key", baseUrl: "http://honcho.lan:8000" });
+  });
+
+  test("the 0.3.x global layout (top-level apiKey and endpoint, unmigrated block) follows the same rule", () => {
+    writeJson(process.env.HONCHO_CONFIG_PATH!, {
+      apiKey: "legacy-key", peerName: "alice", workspace: "agents",
+      endpoint: { baseUrl: "http://honcho.lan:18100/v3" },
+      hosts: { claude_code: { workspace: "agents", aiPeer: "claude", sessionStrategy: "per-directory" } },
+    });
+    expect(loadGlobalConfig()).toMatchObject({ apiKey: "legacy-key", baseUrl: "http://honcho.lan:18100", workspace: "agents" });
+
+    // A workspace-only overlay, and one that names the same server, use the global key.
+    setLocalConfigContext(project("ws", { workspace: "proj" }), HOST);
+    expect(loadConfig()).toMatchObject({ apiKey: "legacy-key", baseUrl: "http://honcho.lan:18100", workspace: "proj" });
+    setLocalConfigContext(project("same", { endpoint: { baseUrl: "http://HONCHO.lan:18100/v3/" }, workspace: "proj" }), HOST);
+    expect(loadConfig()).toMatchObject({ apiKey: "legacy-key", baseUrl: "http://honcho.lan:18100", workspace: "proj" });
+    expect(getLocalCredentialNotice()).toBeUndefined();
+
+    // Another server gets no key, and the notice names the global server.
+    setLocalConfigContext(project("other", { baseUrl: "http://other.lan:9000" }), HOST);
+    expect(loadConfig()).toBeNull();
+    expect(getLocalCredentialNotice()).toContain("the global credential is only sent to http://honcho.lan:18100.");
+  });
+
+  test("without a repo-local file there is no repo-local notice", () => {
+    rmSync(process.env.HONCHO_CONFIG_PATH!);
+    setLocalConfigContext(join(root, "plain"), HOST);
+    expect(loadConfig()).toBeNull();
+    expect(getLocalCredentialNotice()).toBeUndefined();
+  });
+
   test("a self-contained repo-local file works with no global config", () => {
     rmSync(process.env.HONCHO_CONFIG_PATH!);
     const p = project("solo", { apiKey: "repo-key", workspace: "solo-ws" });
@@ -144,6 +264,138 @@ describe("config overlay", () => {
     setLocalConfigContext(join(root, "plain"), HOST);
     expect(isHonchoEnabled()).toBe(true);
     expect(isMessageSavingEnabled()).toBe(true);
+  });
+});
+
+describe("setup under a repo-local config", () => {
+  /** What the pane runner prints for `cmd`, run from `cwd` with `stdin`. */
+  async function pane(cwd: string, cmd: string, stdin = ""): Promise<Record<string, any>> {
+    const here = process.cwd();
+    const realStdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      process.chdir(cwd);
+      Object.defineProperty(process, "stdin", { value: Readable.from([stdin]), configurable: true });
+      await runPane(cmd);
+      return JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+    } finally {
+      log.mockRestore();
+      Object.defineProperty(process, "stdin", realStdin);
+      process.chdir(here);
+    }
+  }
+
+  test("a project whose repo-local server has no credential is shown its file, and setup takes no key", async () => {
+    const seen: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        seen.push(req.headers.get("authorization") ?? "");
+        return Response.json({ items: [], total: 0, page: 1, size: 50, pages: 0 });
+      },
+    });
+    try {
+      const global = { hosts: { claude_code: { apiKey: "global-key", peerName: "alice", baseUrl: `http://127.0.0.1:${server.port}`, schemaVersion: 2 } } };
+      writeJson(process.env.HONCHO_CONFIG_PATH!, global);
+      // The runner finds the file from its working directory, which the OS reports resolved.
+      const p = realpathSync(project("team", { baseUrl: "http://team.lan:9000" }));
+      setLocalConfigContext(p, HOST);
+      const notice = getLocalCredentialNotice()!;
+      expect(notice).toContain("has no apiKey for it");
+
+      for (const cmd of ["setup-state", "setup-connect", "setup-name", "signin-check"]) {
+        expect(await pane(p, cmd, "alice")).toEqual({ ok: false, error: notice });
+      }
+      // A key typed there is for the project's server: it is neither sent to the global server nor saved.
+      expect(await pane(p, "setup-key", "team-key")).toEqual({ ok: false, error: notice });
+      expect(seen).toEqual([]);
+      expect(JSON.parse(readFileSync(process.env.HONCHO_CONFIG_PATH!, "utf-8"))).toEqual(global);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("sign-in is offered only when the project and the global config are both on Honcho cloud", async () => {
+    // Signing in would replace this self-hosted key and server with a cloud grant.
+    const p = project("cloudproj", { baseUrl: "https://api.honcho.dev", apiKey: "cloud-key" });
+    setLocalConfigContext(p, HOST);
+    expect(await setupState()).toMatchObject({ connected: true, canSignIn: false });
+
+    writeJson(process.env.HONCHO_CONFIG_PATH!, { hosts: { claude_code: { peerName: "alice", schemaVersion: 2 } } });
+    setLocalConfigContext(project("plainproj", { workspace: "w" }), HOST);
+    expect(await setupState()).toMatchObject({ connected: false, canSignIn: true });
+    setLocalConfigContext(project("selfproj", { baseUrl: "http://team.lan:9000", apiKey: "team-key" }), HOST);
+    expect(await setupState()).toMatchObject({ connected: true, canSignIn: false });
+    setLocalConfigContext(null, HOST);
+    expect(await setupState()).toMatchObject({ connected: false, canSignIn: true });
+  });
+});
+
+describe("the MCP server under a repo-local config", () => {
+  /** Starts the MCP server for `projectDir`; `call` runs one tool and returns its text. */
+  async function mcpServer(projectDir: string) {
+    const child = spawn(process.execPath, ["run", join(import.meta.dir, "..", "mcp-server.ts")], {
+      cwd: projectDir,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir },
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const waiting = new Map<number, (message: any) => void>();
+    let buffer = "";
+    child.stdout.on("data", (data) => {
+      buffer += data;
+      for (let i; (i = buffer.indexOf("\n")) >= 0; buffer = buffer.slice(i + 1)) {
+        const message = JSON.parse(buffer.slice(0, i));
+        waiting.get(message.id)?.(message);
+      }
+    });
+    let id = 0;
+    const rpc = (method: string, params: unknown) => new Promise<any>((resolve) => {
+      waiting.set(++id, resolve);
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+    await rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    return {
+      stop: () => child.kill(),
+      async call(name: string): Promise<{ isError: boolean; text: string }> {
+        const { result } = await rpc("tools/call", { name, arguments: {} });
+        return { isError: !!result.isError, text: result.content[0].text };
+      },
+    };
+  }
+
+  test("an apiKey added to the repo-local file takes effect without a restart", async () => {
+    const p = project("team", { baseUrl: "http://team.lan:9000" });
+    const mcp = await mcpServer(p);
+    try {
+      const before = await mcp.call("get_config");
+      expect(before).toMatchObject({ isError: true });
+      expect(before.text).toContain("has no apiKey for it");
+
+      writeJson(join(p, ".honcho", "config.json"), { baseUrl: "http://team.lan:9000", apiKey: "repo-key" });
+      const after = await mcp.call("get_config");
+      expect(after.isError).toBe(false);
+      expect(JSON.parse(after.text).current.host).toBe("custom (http://team.lan:9000)");
+    } finally {
+      mcp.stop();
+    }
+  });
+
+  test("get_config says why a connected project lost its credential when the global server moves", async () => {
+    const p = project("same", { baseUrl: "http://honcho.lan:8000", workspace: "w" });
+    const mcp = await mcpServer(p);
+    try {
+      expect(JSON.parse((await mcp.call("get_config")).text).current.workspace).toBe("w");
+      writeJson(process.env.HONCHO_CONFIG_PATH!, {
+        hosts: { claude_code: { apiKey: "moved-key", peerName: "alice", baseUrl: "http://moved.lan:8000", schemaVersion: 2 } },
+      });
+      const { current, warnings } = JSON.parse((await mcp.call("get_config")).text);
+      expect(current).toBeNull();
+      expect(warnings.join("\n")).toContain("the global credential is only sent to http://moved.lan:8000.");
+    } finally {
+      mcp.stop();
+    }
   });
 });
 
