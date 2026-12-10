@@ -351,6 +351,170 @@ function createClients(): HonchoClients | null {
   };
 }
 
+/** The tools this server lists. Task tools carry `execution.taskSupport`. */
+export const TOOL_DEFINITIONS = [
+    {
+      name: "search",
+      description: "Semantic search across messages and derived conclusions. Messages are searched across all sessions by default; use scope='session' for this chat's session only. Conclusions are always searched workspace-wide.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Search query",
+          },
+          limit: {
+            type: "number",
+            description: "Max results (1-50)",
+            default: 10,
+          },
+          scope: {
+            type: "string",
+            enum: ["session", "workspace"],
+            description: "Search scope. 'workspace' (default) searches all sessions. 'session' searches only this Claude Code chat's session.",
+            default: "workspace",
+          },
+        },
+        required: ["query"],
+      },
+    },
+    {
+      name: "chat",
+      description:
+        "Ask Honcho a question and get a reasoned answer from memory. By default it answers about the user from everything Honcho knows about them. " +
+        "Pass `scope` to answer only from the sessions in one or more scopes (each Claude Code chat is in a scope for its git repository and one for its machine). " +
+        "Pass `workspace: true` to ask about the whole workspace — every peer, not just the user.",
+      // Tells clients this tool may run as an MCP task. Claude Code only
+      // asks for a task on a tool that says so.
+      execution: { taskSupport: "optional" },
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Natural language question",
+          },
+          scope: {
+            anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
+            description: "Scope name, or several, to limit the answer to (e.g. a repository or machine name).",
+          },
+          workspace: {
+            type: "boolean",
+            description: "Ask across the whole workspace instead of about the user. Combine with `scope` to limit it.",
+            default: false,
+          },
+          reasoning_level: {
+            type: "string",
+            enum: ["minimal", "low", "medium", "high", "max"],
+            description: "Reasoning budget for this query. Use 'low' for simple lookups, 'medium' for general questions, 'high'/'max' for complex reasoning. Defaults to 'medium'.",
+          },
+        },
+        required: ["query"],
+      },
+    },
+    {
+      name: "create_conclusion",
+      description: "Save a key insight or biographical detail about the user to Honcho's memory",
+      inputSchema: {
+        type: "object",
+        properties: {
+          content: {
+            type: "string",
+            description: "The insight or fact to remember",
+          },
+        },
+        required: ["content"],
+      },
+    },
+    {
+      name: "list_conclusions",
+      description: "List conclusions Honcho has derived about the user (explicit conclusions are excluded). Use this to review what is remembered before creating duplicates, or to find IDs for deletion.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          page: {
+            type: "number",
+            description: "Page number (1-indexed)",
+            default: 1,
+          },
+          size: {
+            type: "number",
+            description: "Results per page (max 50)",
+            default: 20,
+          },
+        },
+      },
+    },
+    {
+      name: "query_conclusions",
+      description: "Semantically search conclusions Honcho has derived about the user (explicit conclusions are excluded). Returns IDs usable with delete_conclusion — much faster than paging list_conclusions when looking for something specific.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Search query",
+          },
+          top_k: {
+            type: "number",
+            description: "Max results (default 10)",
+            default: 10,
+          },
+        },
+        required: ["query"],
+      },
+    },
+    {
+      name: "delete_conclusion",
+      description: "Delete a conclusion from Honcho's memory by ID. Use query_conclusions or list_conclusions to find the ID first.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: {
+            type: "string",
+            description: "The conclusion ID to delete",
+          },
+        },
+        required: ["id"],
+      },
+    },
+    {
+      name: "get_config",
+      description: "Get the current Honcho plugin configuration, cache state, and diagnostic warnings",
+      inputSchema: {
+        type: "object",
+        properties: {},
+      },
+    },
+    {
+      name: "set_config",
+      description: "Update a Honcho plugin configuration field. Dangerous changes (workspace, baseUrl) require confirm=true.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          field: {
+            type: "string",
+            description: "Config field to update",
+            enum: [
+              "peerName",
+              "aiPeer",
+              "workspace",
+              "baseUrl",
+            ],
+          },
+          value: {
+            description: "New value.",
+          },
+          confirm: {
+            type: "boolean",
+            description: "Required true for dangerous changes (workspace, baseUrl). Without it, returns a warning instead of applying.",
+          },
+        },
+        required: ["field", "value"],
+      },
+    },
+];
+
 /** Tools that run as an MCP task for clients that support tasks. */
 export const TASK_TOOLS: ReadonlySet<string> = new Set(["chat"]);
 
@@ -395,167 +559,7 @@ export async function runMcpServer(): Promise<void> {
 
   // List available tools
   async function listTools(): Promise<any> {
-    return {
-      tools: [
-        {
-          name: "search",
-          description: "Semantic search across messages and derived conclusions. Messages are searched across all sessions by default; use scope='session' for this chat's session only. Conclusions are always searched workspace-wide.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              query: {
-                type: "string",
-                description: "Search query",
-              },
-              limit: {
-                type: "number",
-                description: "Max results (1-50)",
-                default: 10,
-              },
-              scope: {
-                type: "string",
-                enum: ["session", "workspace"],
-                description: "Search scope. 'workspace' (default) searches all sessions. 'session' searches only this Claude Code chat's session.",
-                default: "workspace",
-              },
-            },
-            required: ["query"],
-          },
-        },
-        {
-          name: "chat",
-          description:
-            "Ask Honcho a question and get a reasoned answer from memory. By default it answers about the user from everything Honcho knows about them. " +
-            "Pass `scope` to answer only from the sessions in one or more scopes (each Claude Code chat is in a scope for its git repository and one for its machine). " +
-            "Pass `workspace: true` to ask about the whole workspace — every peer, not just the user.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              query: {
-                type: "string",
-                description: "Natural language question",
-              },
-              scope: {
-                anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
-                description: "Scope name, or several, to limit the answer to (e.g. a repository or machine name).",
-              },
-              workspace: {
-                type: "boolean",
-                description: "Ask across the whole workspace instead of about the user. Combine with `scope` to limit it.",
-                default: false,
-              },
-              reasoning_level: {
-                type: "string",
-                enum: ["minimal", "low", "medium", "high", "max"],
-                description: "Reasoning budget for this query. Use 'low' for simple lookups, 'medium' for general questions, 'high'/'max' for complex reasoning. Defaults to 'medium'.",
-              },
-            },
-            required: ["query"],
-          },
-        },
-        {
-          name: "create_conclusion",
-          description: "Save a key insight or biographical detail about the user to Honcho's memory",
-          inputSchema: {
-            type: "object",
-            properties: {
-              content: {
-                type: "string",
-                description: "The insight or fact to remember",
-              },
-            },
-            required: ["content"],
-          },
-        },
-        {
-          name: "list_conclusions",
-          description: "List conclusions Honcho has derived about the user (explicit conclusions are excluded). Use this to review what is remembered before creating duplicates, or to find IDs for deletion.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              page: {
-                type: "number",
-                description: "Page number (1-indexed)",
-                default: 1,
-              },
-              size: {
-                type: "number",
-                description: "Results per page (max 50)",
-                default: 20,
-              },
-            },
-          },
-        },
-        {
-          name: "query_conclusions",
-          description: "Semantically search conclusions Honcho has derived about the user (explicit conclusions are excluded). Returns IDs usable with delete_conclusion — much faster than paging list_conclusions when looking for something specific.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              query: {
-                type: "string",
-                description: "Search query",
-              },
-              top_k: {
-                type: "number",
-                description: "Max results (default 10)",
-                default: 10,
-              },
-            },
-            required: ["query"],
-          },
-        },
-        {
-          name: "delete_conclusion",
-          description: "Delete a conclusion from Honcho's memory by ID. Use query_conclusions or list_conclusions to find the ID first.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              id: {
-                type: "string",
-                description: "The conclusion ID to delete",
-              },
-            },
-            required: ["id"],
-          },
-        },
-        {
-          name: "get_config",
-          description: "Get the current Honcho plugin configuration, cache state, and diagnostic warnings",
-          inputSchema: {
-            type: "object",
-            properties: {},
-          },
-        },
-        {
-          name: "set_config",
-          description: "Update a Honcho plugin configuration field. Dangerous changes (workspace, baseUrl) require confirm=true.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              field: {
-                type: "string",
-                description: "Config field to update",
-                enum: [
-                  "peerName",
-                  "aiPeer",
-                  "workspace",
-                  "baseUrl",
-                ],
-              },
-              value: {
-                description: "New value.",
-              },
-              confirm: {
-                type: "boolean",
-                description: "Required true for dangerous changes (workspace, baseUrl). Without it, returns a warning instead of applying.",
-              },
-            },
-            required: ["field", "value"],
-          },
-        },
-      ],
-    };
+    return { tools: TOOL_DEFINITIONS };
   }
 
   // Results are built as plain objects; the SDK validates them on the way out.

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
-import { buildMcpServer, TASK_TOOLS } from "../src/mcp/server.js";
+import { buildMcpServer, TASK_TOOLS, TOOL_DEFINITIONS } from "../src/mcp/server.js";
 import { TASKS_EXTENSION_ID } from "../src/mcp/tasks.js";
 
 // The `honcho` MCP server against an in-process client on protocol
@@ -75,6 +75,11 @@ const text = (s: string) => ({ content: [{ type: "text", text: s }] });
 describe("MCP tasks", () => {
   test("only chat runs as a task", () => {
     expect([...TASK_TOOLS]).toEqual(["chat"]);
+  });
+
+  test("tools/list marks exactly the task tools with taskSupport", () => {
+    const marked = TOOL_DEFINITIONS.filter((t: any) => t.execution?.taskSupport === "optional").map((t) => t.name);
+    expect(marked).toEqual([...TASK_TOOLS]);
   });
 
   test("server advertises the tasks extension", async () => {
