@@ -90,7 +90,7 @@ The honcho plugin provides these tools via MCP:
 | Tool                 | Description                                                    |
 | -------------------- | -------------------------------------------------------------- |
 | `search`             | Semantic search across messages (all sessions, or `scope: "session"` for this chat) and derived conclusions |
-| `chat`               | Ask Honcho about the user, optionally limited to a `scope`, or about the whole workspace (`workspace: true`) |
+| `chat`               | Ask Honcho about the user, optionally limited to a `scope`, or about the whole workspace (`workspace: true`). Runs in the background as an MCP task on Claude Code v2.1.304+ |
 | `create_conclusion`  | Save insights about the user to memory                         |
 | `list_conclusions`   | List derived conclusions (explicit ones are excluded)          |
 | `query_conclusions`  | Semantic search over derived conclusions                       |
