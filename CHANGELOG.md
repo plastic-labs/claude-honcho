@@ -7,6 +7,7 @@ All notable changes to claude-honcho will be documented in this file.
 ### Added
 
 - `/honcho setup` signs in to Honcho cloud with your browser, or takes an API key, then asks what Honcho should call you. A browser sign-in refreshes its own token.
+- `chat` runs as an MCP task in Claude Code v2.1.304 or later: the call returns at once, Claude keeps working, and the answer arrives when Honcho finishes. Older clients, and clients that don't declare the MCP tasks extension, still get a synchronous answer. The MCP server now uses `@modelcontextprotocol/server` 2.x and speaks protocol revision 2026-07-28 as well as the 2025-era handshake.
 - Each new session joins two Honcho scopes, named after its git repository and the machine's hostname. `chat` takes `scope` to answer only from one scope's sessions, or `workspace: true` to ask across the whole workspace.
 
 ### Changed

@@ -1,9 +1,5 @@
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
+import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { Honcho } from "@honcho-ai/sdk";
 import { existsSync, readFileSync } from "fs";
 import {
@@ -25,6 +21,7 @@ import {
 } from "../config.js";
 import { setClientApiKey } from "../honcho-client.js";
 import { honchoSessionUrl } from "../styles.js";
+import { createTasksExtension } from "./tasks.js";
 
 // ============================================
 // Environment variable names that can shadow config fields
@@ -354,6 +351,39 @@ function createClients(): HonchoClients | null {
   };
 }
 
+/** Tools that run as an MCP task for clients that support tasks. */
+export const TASK_TOOLS: ReadonlySet<string> = new Set(["chat"]);
+
+type ToolRunner = (name: string, args: Record<string, unknown> | undefined) => Promise<CallToolResult>;
+
+/**
+ * One server instance: tools/list and tools/call, with the tasks extension
+ * installed so `chat` can run as an MCP task. `serveStdio` calls this once per
+ * connection, after the opening exchange picks the protocol era.
+ */
+export function buildMcpServer(handlers: { listTools: () => Promise<any>; callTool: ToolRunner }): McpServer {
+  const mcp = new McpServer(
+    { name: "honcho", version: getPluginVersion() },
+    {
+      capabilities: { tools: {} },
+      extensions: [
+        createTasksExtension({
+          taskTools: TASK_TOOLS,
+          runTool: handlers.callTool,
+          onStatus: (taskId, status) => console.error(`[honcho-mcp] task ${taskId} ${status}`),
+        }),
+      ],
+    },
+  );
+  mcp.server.setRequestHandler("tools/list", () => handlers.listTools());
+  // `chat` from a client that supports tasks is answered by the extension's
+  // middleware before this runs; everything else is answered here.
+  mcp.server.setRequestHandler("tools/call", (request) =>
+    handlers.callTool(request.params.name, request.params.arguments),
+  );
+  return mcp;
+}
+
 export async function runMcpServer(): Promise<void> {
   setDetectedHost("claude_code");
   // Without a key the server still starts; every tool answers with setup
@@ -363,20 +393,8 @@ export async function runMcpServer(): Promise<void> {
     console.error("[honcho-mcp] Not configured. Run /honcho setup");
   }
 
-  const server = new Server(
-    {
-      name: "honcho",
-      version: getPluginVersion(),
-    },
-    {
-      capabilities: {
-        tools: {},
-      },
-    }
-  );
-
   // List available tools
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  async function listTools(): Promise<any> {
     return {
       tools: [
         {
@@ -538,11 +556,10 @@ export async function runMcpServer(): Promise<void> {
         },
       ],
     };
-  });
+  }
 
-  // Handle tool calls
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args } = request.params;
+  // Results are built as plain objects; the SDK validates them on the way out.
+  async function callTool(name: string, args: Record<string, unknown> | undefined): Promise<any> {
 
     clients ??= createClients();
     if (!clients) {
@@ -751,9 +768,11 @@ export async function runMcpServer(): Promise<void> {
         isError: true,
       };
     }
-  });
+  }
 
-  // Start the server
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  // serveStdio picks the protocol era from the opening exchange: 2026-07-28
+  // clients get tasks, 2025-era clients are served exactly as before.
+  serveStdio(() => buildMcpServer({ listTools, callTool }), {
+    onerror: (err) => console.error(`[honcho-mcp] ${err.message}`),
+  });
 }
