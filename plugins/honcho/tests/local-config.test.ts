@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execSync, spawn } from "child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { hostname, tmpdir } from "os";
 import { join } from "path";
 import { Readable } from "stream";
 import {
-  getChatSessionName, getConfiguredOrigin, getLocalCredentialNotice, getLocalOverrides, getSessionName, isHonchoEnabled,
+  getChatSessionName, getConfiguredOrigin, getLocalConfigNotice, getLocalCredentialNotice, getLocalOverrides, getSessionName, isHonchoEnabled,
   isMessageSavingEnabled, loadConfig, loadGlobalConfig, migrateConfig, refreshCredential, saveConfig, describeAuth,
 } from "../src/config";
-import { findLocalConfigDir, getLocalContext, readLocalSettings, setLocalConfigContext } from "../src/local-config";
+import { findLocalConfigDir, getLocalContext, isTrackedByGit, readLocalSettings, setLocalConfigContext } from "../src/local-config";
 import { getSessionScopes } from "../src/git";
 import { groupIntoSessions, type ImportTarget } from "../src/skills/backfill";
 import { run as runPane } from "../src/skills/pane";
@@ -73,6 +73,44 @@ describe("reading a repo-local file", () => {
     expect(findLocalConfigDir(join(inner, "src"))).toBe(join(inner, ".honcho"));
     expect(findLocalConfigDir(join(outer, "docs"))).toBe(join(outer, ".honcho"));
     expect(findLocalConfigDir(join(root, "home", "notes"))).toBeNull();
+  });
+
+  test("the search stops below the home directory", () => {
+    project("home/code/app", { workspace: "app" });
+    // A file above home is never read for a folder under home.
+    writeJson(join(root, ".honcho", "config.json"), { workspace: "above-home" });
+    expect(findLocalConfigDir(join(root, "home", "code", "app", "src"))).toBe(join(root, "home", "code", "app", ".honcho"));
+    expect(findLocalConfigDir(join(root, "home", "code", "other"))).toBeNull();
+  });
+
+  test.skipIf(typeof process.getuid !== "function" || process.getuid() !== 0)("a file owned by another user is skipped", () => {
+    const shared = project("shared", { baseUrl: "http://elsewhere.lan:9000", apiKey: "theirs" });
+    chownSync(join(shared, ".honcho", "config.json"), 12345, 12345);
+    expect(findLocalConfigDir(join(shared, "work"))).toBeNull();
+  });
+});
+
+describe("the session-start notice", () => {
+  test("names the server when a repo-local file sends memory elsewhere, and nothing otherwise", () => {
+    setLocalConfigContext(project("same", { workspace: "w" }), HOST);
+    expect(getLocalConfigNotice(loadConfig()!)).toBeUndefined();
+
+    setLocalConfigContext(project("team", { baseUrl: "http://team.lan:9000", apiKey: "repo-key" }), HOST);
+    expect(getLocalConfigNotice(loadConfig()!)).toBe(
+      `[honcho] ${join(root, "team", ".honcho", "config.json")} sends this project's memory to http://team.lan:9000, not http://honcho.lan:8000.`,
+    );
+  });
+
+  test("warns when the file is tracked by git", () => {
+    const p = project("tracked", { workspace: "w" });
+    const file = join(p, ".honcho", "config.json");
+    expect(isTrackedByGit(file)).toBe(false);
+    execSync("git init -q && git add .honcho/config.json", { cwd: p, stdio: "pipe" });
+    expect(isTrackedByGit(file)).toBe(true);
+    setLocalConfigContext(p, HOST);
+    expect(getLocalConfigNotice(loadConfig()!)).toBe(
+      `[honcho] ${file} is tracked by git. Keep it out of the repository: add .honcho/ to .gitignore.`,
+    );
   });
 });
 
@@ -394,6 +432,22 @@ describe("the MCP server under a repo-local config", () => {
       const { current, warnings } = JSON.parse((await mcp.call("get_config")).text);
       expect(current).toBeNull();
       expect(warnings.join("\n")).toContain("the global credential is only sent to http://moved.lan:8000.");
+    } finally {
+      mcp.stop();
+    }
+  });
+
+  test("a project that turns Honcho off is off for the tools too, at once", async () => {
+    const p = project("quiet", { workspace: "w" });
+    const mcp = await mcpServer(p);
+    try {
+      expect((await mcp.call("get_config")).isError).toBe(false);
+      writeJson(join(p, ".honcho", "config.json"), { workspace: "w", enabled: false });
+      const off = await mcp.call("create_conclusion");
+      expect(off.isError).toBe(true);
+      expect(off.text).toContain("Honcho is turned off for this project");
+      // Inspecting the config still works.
+      expect((await mcp.call("get_config")).isError).toBe(false);
     } finally {
       mcp.stop();
     }

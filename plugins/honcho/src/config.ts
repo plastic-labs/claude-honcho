@@ -18,7 +18,7 @@ import {
   type Credential,
   type Env,
 } from "@honcho-ai/harness-plugin-core";
-import { getContextCwd, getLocalContext, setLocalConfigContext, sharedSessionName, type LocalContext } from "./local-config.js";
+import { getContextCwd, getLocalContext, isTrackedByGit, setLocalConfigContext, sharedSessionName, type LocalContext } from "./local-config.js";
 
 /** How 0.3.4 and earlier read the file; an unmigrated block is read and migrated through it. */
 const LEGACY = claudeHonchoReader;
@@ -599,6 +599,25 @@ export function getLocalCredentialNotice(host: HonchoHost = getDetectedHost()): 
   const held = honchoEnv(host).HONCHO_API_KEY ? "HONCHO_API_KEY" : "the global credential";
   return `${local.path} points this project at ${baseUrl} but has no apiKey for it. ` +
     `Add "apiKey" to that file: ${held} is only sent to ${globalUrl}.`;
+}
+
+/**
+ * What this project's repo-local config does that the user should see at
+ * session start: it sends the project's memory to a server other than the
+ * global one, or it is tracked by git. Undefined when neither applies.
+ */
+export function getLocalConfigNotice(config: HonchoCLAUDEConfig, host: HonchoHost = getDetectedHost()): string | undefined {
+  const local = getLocalContext();
+  if (!local) return undefined;
+  const notes: string[] = [];
+  const globalUrl = resolveHost(host).baseUrl;
+  if (config.baseUrl !== globalUrl) {
+    notes.push(`[honcho] ${local.path} sends this project's memory to ${config.baseUrl}, not ${globalUrl}.`);
+  }
+  if (isTrackedByGit(local.path)) {
+    notes.push(`[honcho] ${local.path} is tracked by git. Keep it out of the repository: add .honcho/ to .gitignore.`);
+  }
+  return notes.length ? notes.join("\n") : undefined;
 }
 
 /** The API origin of ~/.honcho/config.json alone, ignoring any repo-local config. */

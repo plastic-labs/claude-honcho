@@ -25,7 +25,7 @@ import {
   getLocalOverrides,
   getLocalCredentialNotice,
 } from "../config.js";
-import { getLocalContext, setLocalConfigContext } from "../local-config.js";
+import { getLocalContext, localContextFor, setLocalConfigContext } from "../local-config.js";
 import { setClientApiKey } from "../honcho-client.js";
 import { honchoSessionUrl } from "../styles.js";
 
@@ -588,6 +588,19 @@ export async function runMcpServer(): Promise<void> {
   // Handle tool calls
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
+
+    // A project that turns Honcho off is off for the tools too, as it is for the
+    // hooks: nothing is read from or written to its memory. The file is read on
+    // every call, so turning a project off applies without a restart.
+    if (name !== "get_config" && name !== "set_config") {
+      const off = localContextFor(projectDir, "claude_code");
+      if (off?.settings.enabled === false) {
+        return {
+          content: [{ type: "text", text: `Honcho is turned off for this project by ${off.path} ("enabled": false).` }],
+          isError: true,
+        };
+      }
+    }
 
     // Still unconnected: read the repo-local file again, so the apiKey a notice
     // asked for takes effect without a restart, as a new global config does.

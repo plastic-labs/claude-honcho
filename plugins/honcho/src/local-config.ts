@@ -14,7 +14,8 @@
  * Leaf module (node builtins + harness-plugin-core only) so config.ts and
  * git.ts can both import it without an import cycle.
  */
-import { existsSync, readFileSync } from "fs";
+import { execFileSync } from "child_process";
+import { existsSync, readFileSync, statSync } from "fs";
 import { homedir } from "os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "path";
 import { claudeHonchoReader, configPath, effectiveBlock, normalizeBaseUrl, readConfigFile } from "@honcho-ai/harness-plugin-core";
@@ -102,7 +103,10 @@ export function readLocalSettings(file: unknown, host: string): LocalSettings {
 
 /**
  * The nearest `.honcho` directory holding a `config.json` at or above
- * `startCwd`, or null. The global config's own directory is never a match.
+ * `startCwd`, or null. The search stops below the home directory, so neither
+ * the global config's own directory nor anything above home is a match, and
+ * a file owned by another user is skipped, as git skips a repository another
+ * user owns: a shared folder such as /tmp cannot route someone else's memory.
  */
 export function findLocalConfigDir(startCwd: string): string | null {
   try {
@@ -110,8 +114,9 @@ export function findLocalConfigDir(startCwd: string): string | null {
     const home = resolve(process.env.HOME || homedir());
     let dir = resolve(startCwd);
     for (let i = 0; i < 128; i++) {
+      if (dir === home) break;
       const candidate = join(dir, ".honcho", "config.json");
-      if (dir !== home && resolve(candidate) !== globalFile && existsSync(candidate)) {
+      if (resolve(candidate) !== globalFile && existsSync(candidate) && ownedByUser(candidate)) {
         return join(dir, ".honcho");
       }
       const parent = dirname(dir);
@@ -122,6 +127,30 @@ export function findLocalConfigDir(startCwd: string): string | null {
     // Unreadable path: no repo-local config.
   }
   return null;
+}
+
+/** Whether `path` belongs to the user running the plugin (always true where there are no uids). */
+function ownedByUser(path: string): boolean {
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  return uid === undefined || statSync(path).uid === uid;
+}
+
+/**
+ * Whether git tracks the repo-local file at `path`. The file can name a server
+ * and hold its key, so it belongs in .gitignore, never in the repository.
+ */
+export function isTrackedByGit(path: string): boolean {
+  try {
+    execFileSync("git", ["ls-files", "--error-unmatch", "--", join(basename(dirname(path)), basename(path))], {
+      cwd: dirname(dirname(path)),
+      stdio: "ignore",
+      timeout: 3000,
+    });
+    return true;
+  } catch {
+    // Not in a repository, not tracked, or no git.
+    return false;
+  }
 }
 
 /** The repo-local config for `cwd`, or null when there is none or it isn't valid JSON. */

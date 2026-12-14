@@ -1,5 +1,5 @@
 import type { Honcho } from "@honcho-ai/sdk";
-import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, getAuthNotice, getLocalCredentialNotice, migrateConfig, type HonchoCLAUDEConfig } from "../config.js";
+import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, getAuthNotice, getLocalConfigNotice, getLocalCredentialNotice, migrateConfig, type HonchoCLAUDEConfig } from "../config.js";
 import { joinedSession, recordLiveSession } from "../skills/backfill.js";
 import { createHonchoClient, openSession } from "../honcho-client.js";
 import { renderSessionStart } from "../injection.js";
@@ -153,7 +153,7 @@ export async function handleSessionStart(): Promise<void> {
     // the hook's JSON and leave UI artifacts.
     spinner.stop();
 
-    const authNotice = [migrated, getAuthNotice(config)].filter(Boolean).join("\n");
+    const authNotice = [migrated, getAuthNotice(config), getLocalConfigNotice(config)].filter(Boolean).join("\n");
     const systemMessage = [authNotice, visComposedInjection("session-start", rendered.labels, rendered.notes)]
       .filter(Boolean)
       .join("\n") || undefined;
@@ -174,7 +174,7 @@ export async function handleSessionStart(): Promise<void> {
   } catch (error) {
     logHook("session-start", `Error: ${error}`, { error: String(error) });
     spinner.stop();
-    const authNotice = [migrated, getAuthNotice(config)].filter(Boolean).join("\n");
+    const authNotice = [migrated, getAuthNotice(config), getLocalConfigNotice(config)].filter(Boolean).join("\n");
     if (authNotice) console.log(JSON.stringify({ systemMessage: authNotice }));
     process.exit(0);
   }
