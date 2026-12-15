@@ -8,6 +8,7 @@ import { Spinner } from "../spinner.js";
 import { markSessionStarted, setSessionLink } from "../state.js";
 import { honchoSessionUrl } from "../styles.js";
 import { getSessionScopes } from "../git.js";
+import { exportSessionForChildren } from "../agent-labels.js";
 import { logHook, logApiCall, logFlow, logAsync, setLogContext } from "../log.js";
 import { clearVerboseLog, visComposedInjection } from "../visual.js";
 
@@ -57,6 +58,20 @@ async function joinSession(
 }
 
 export async function handleSessionStart(): Promise<void> {
+  let hookInput: HookInput = {};
+  try {
+    const input = getCachedStdin() ?? await readStdinText();
+    if (input.trim()) {
+      hookInput = JSON.parse(input);
+    }
+  } catch {
+    // No input or invalid JSON
+  }
+
+  // Every command this session's agent runs learns the session's id, so a
+  // `claude -p` worker it starts labels its prompts as this agent's (agent-labels.ts).
+  exportSessionForChildren(hookInput.session_id);
+
   const migrated = await migrateConfig();
   const config = loadConfig();
   if (!config) {
@@ -68,16 +83,6 @@ export async function handleSessionStart(): Promise<void> {
     logHook("session-start", config.invalid);
     console.log(JSON.stringify({ systemMessage: [migrated, config.invalid].filter(Boolean).join("\n") }));
     process.exit(0);
-  }
-
-  let hookInput: HookInput = {};
-  try {
-    const input = getCachedStdin() ?? await readStdinText();
-    if (input.trim()) {
-      hookInput = JSON.parse(input);
-    }
-  } catch {
-    // No input or invalid JSON
   }
 
   const cwd = hookInput.workspace_roots?.[0] || hookInput.cwd || process.cwd();

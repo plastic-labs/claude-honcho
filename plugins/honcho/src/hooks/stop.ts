@@ -1,6 +1,7 @@
 import { Session, Peer } from "@honcho-ai/sdk";
 import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, isLoggingEnabled, isMessageSavingEnabled, type HonchoCLAUDEConfig } from "../config.js";
-import { setTurnState } from "../state.js";
+import { isPromptLabeled, markPromptLabeled, setTurnState } from "../state.js";
+import { agentLabels, parentSessionFromEnv } from "../agent-labels.js";
 import { createHonchoClient } from "../honcho-client.js";
 import { joinSharedSession } from "../skills/backfill.js";
 import { existsSync, readFileSync } from "fs";
@@ -23,6 +24,8 @@ interface TranscriptEntry {
   role?: string;
   timestamp?: string;
   isMeta?: boolean;
+  /** Set on a prompt Claude Code delivered but no one typed (a desktop side session's brief). */
+  textNotTyped?: boolean;
   promptSource?: string;
   origin?: { kind?: string };
   message?: {
@@ -82,8 +85,18 @@ export function getCurrentTurnAssistantMessages(transcriptPath: string, lastAssi
   return blocks;
 }
 
-/** The last prompt the user typed in the transcript, as the live hook saves it. */
-export function getLastUserPrompt(transcriptPath: string): TurnBlock | undefined {
+/** A prompt in the transcript as the live hook saves it, with what the hooks can't see. */
+export type UserPrompt = TurnBlock & {
+  /** The prompt as it arrived in the user slot, before unwrapping. */
+  raw: string;
+  /** Its entry has `textNotTyped: true`. */
+  notTyped: boolean;
+  /** No real prompt comes before it: it opened the session. */
+  opening: boolean;
+};
+
+/** The last real prompt in the transcript, as the live hook saves it. */
+export function getLastUserPrompt(transcriptPath: string): UserPrompt | undefined {
   if (!transcriptPath || !existsSync(transcriptPath)) return undefined;
   let lines: string[];
   try {
@@ -91,17 +104,71 @@ export function getLastUserPrompt(transcriptPath: string): TurnBlock | undefined
   } catch {
     return undefined;
   }
+  let last: Omit<UserPrompt, "opening"> | undefined;
   for (let i = lines.length - 1; i >= 0; i--) {
     try {
       const entry: TranscriptEntry = JSON.parse(lines[i]);
       if ((entry.type || entry.role) !== "user" || !isRealUserPrompt(entry)) continue;
-      const text = stripLeadingReminders(userText(entry)).trim();
-      if (text) return { text, timestamp: entry.timestamp };
+      const raw = userText(entry);
+      const text = stripLeadingReminders(raw).trim();
+      if (!text) continue;
+      // An earlier prompt: the last one did not open the session.
+      if (last) return { ...last, opening: false };
+      last = { text, timestamp: entry.timestamp, raw, notTyped: entry.textNotTyped === true };
     } catch {
       continue;
     }
   }
-  return undefined;
+  return last && { ...last, opening: true };
+}
+
+/**
+ * Whether `text`, about to be saved by UserPromptSubmit, is the session's first
+ * prompt. Claude Code may not have written its entry yet, so it counts as first
+ * when the transcript holds no prompt or holds it alone.
+ */
+export function isOpeningPrompt(transcriptPath: string | undefined, text: string): boolean {
+  const last = getLastUserPrompt(transcriptPath ?? "");
+  return !last || (last.opening && last.text === text.trim());
+}
+
+/**
+ * Label the last prompt as an agent's after the fact, when only its transcript
+ * entry says no one typed it (`textNotTyped`, with no envelope: a desktop side
+ * session's brief). save-user-message saved it before that entry existed, so its
+ * messages are found in the session and their metadata updated. Returns how many
+ * were labeled, or undefined when nothing applies.
+ */
+export async function labelUntypedPrompt(
+  config: HonchoCLAUDEConfig,
+  sessionName: string,
+  sessionId: string | undefined,
+  prompt: UserPrompt | undefined,
+): Promise<number | undefined> {
+  if (!prompt?.notTyped || !sessionId || isEnvelope(prompt.raw)) return undefined;
+  // A prompt that had a parent at save time was labeled then.
+  if (parentSessionFromEnv(sessionId)) return undefined;
+  if (isPromptLabeled(sessionId, prompt.text)) return undefined;
+  const labels = agentLabels(prompt.raw, { opening: prompt.opening, notTyped: true });
+  if (!labels) return undefined;
+
+  const honcho = await createHonchoClient(config, { timeout: 5000, maxRetries: 0 });
+  const noEnsure = () => Promise.resolve();
+  const session = new Session(sessionName, honcho.workspaceId, honcho.http, undefined, undefined, noEnsure);
+  const page = await session.messages({ size: 30, reverse: true });
+  // Each chunk's newest copy from the user's peer: the one this turn saved.
+  const labeled: string[] = [];
+  for (const chunk of new Set(chunkContent(prompt.text).map((c) => c.trim()))) {
+    const message = page.items.find((m) => m.peerId === config.peerName && m.content.trim() === chunk);
+    if (!message) continue;
+    if (message.metadata?.subagent !== true) {
+      logApiCall("session.updateMessage", "PUT", `label an agent's prompt (${message.id})`);
+      await session.updateMessage(message, { ...message.metadata, ...labels });
+    }
+    labeled.push(message.id);
+  }
+  if (labeled.length) markPromptLabeled(sessionId, prompt.text);
+  return labeled.length;
 }
 
 function readTranscriptTurnBlocks(transcriptPath: string): TurnBlock[] {
@@ -220,6 +287,14 @@ export async function handleStop(): Promise<void> {
   if (!sessionName) {
     logHook("stop", "No Claude Code session id; skipping");
     process.exit(0);
+  }
+
+  // The transcript is the only place a prompt no one typed is marked (see labelUntypedPrompt).
+  try {
+    const labeled = await labelUntypedPrompt(config, sessionName, hookInput.session_id, getLastUserPrompt(transcriptPath || ""));
+    if (labeled !== undefined) logHook("stop", `Labeled ${labeled} message(s) of a prompt no one typed as an agent's`);
+  } catch (error) {
+    logHook("stop", `Could not label a prompt no one typed: ${error}`, { error: String(error) });
   }
 
   const turnMessages = getCurrentTurnAssistantMessages(transcriptPath || "", hookInput.last_assistant_message);

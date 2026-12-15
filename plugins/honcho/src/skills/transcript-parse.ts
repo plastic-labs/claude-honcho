@@ -7,6 +7,7 @@ import { homedir } from "os";
 import { StringDecoder } from "string_decoder";
 import { join } from "path";
 import { isHarnessInjected, isSlashCommand, stripLeadingReminders } from "../prompt-filters.js";
+import { agentLabels, type AgentLabels } from "../agent-labels.js";
 
 export interface TranscriptEntry {
   type?: string;
@@ -16,6 +17,8 @@ export interface TranscriptEntry {
   isSidechain?: boolean;
   /** Claude Code's summary of the chat after a compaction, written in the user slot. */
   isCompactSummary?: boolean;
+  /** A prompt Claude Code delivered but no one typed (a desktop side session's brief). */
+  textNotTyped?: boolean;
   sessionId?: string;
   cwd?: string;
   message?: {
@@ -32,6 +35,8 @@ export interface ParsedMessage {
   timestamp?: string;
   /** Assistant only: last block of its turn (assistant_response vs assistant_intermediate). */
   isResponse?: boolean;
+  /** User only: an agent wrote it (see agent-labels.ts). */
+  labels?: AgentLabels;
 }
 
 function entryType(entry: TranscriptEntry): string | undefined {
@@ -97,9 +102,14 @@ export function parseTranscriptForBackfill(transcriptPath: string): {
 
     if (type === "user") {
       if (!isRealUserPrompt(entry)) continue;
-      const content = stripLeadingReminders(userText(entry)).trim();
+      const raw = userText(entry);
+      const content = stripLeadingReminders(raw).trim();
       if (content) {
-        messages.push({ role: "user", content, timestamp: entry.timestamp });
+        // The importer's environment says nothing about who started this chat, so
+        // only the relay and textNotTyped signals apply here.
+        const opening = !messages.some((m) => m.role === "user");
+        const labels = agentLabels(raw, { opening, notTyped: entry.textNotTyped === true });
+        messages.push({ role: "user", content, timestamp: entry.timestamp, ...(labels && { labels }) });
       }
     } else if (type === "assistant") {
       const content = assistantText(entry).trim();

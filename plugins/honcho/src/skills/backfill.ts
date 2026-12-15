@@ -356,6 +356,7 @@ export async function run(): Promise<void> {
               type: m.role === "assistant"
                 ? (m.isResponse ? "assistant_response" : "assistant_intermediate")
                 : undefined,
+              ...m.labels,
             },
           })
         );

@@ -6,6 +6,7 @@ import { clearSessionFiles, getSessionStartedAt, getTurnState, setTurnState, typ
 import { logHook, setLogContext } from "../log.js";
 import { getCurrentTurnAssistantMessages, getLastUserPrompt, uploadTurn } from "./stop.js";
 import { postUserMessage } from "./save-user-message.js";
+import { agentLabels, parentSessionFromEnv } from "../agent-labels.js";
 
 
 interface HookInput {
@@ -71,7 +72,8 @@ export async function flushFinalTurn(
   // The prompt first, so it stays ahead of the reply in the session.
   const prompt = getLastUserPrompt(hookInput.transcript_path);
   if (prompt && thisRun(prompt.timestamp) && await needs("prompt", config.peerName, prompt.text)) {
-    await postUserMessage(config, prompt.text, sessionName, chatName, cwd, prompt.timestamp);
+    const labels = agentLabels(prompt.raw, { parent: parentSessionFromEnv(sessionId), opening: prompt.opening, notTyped: prompt.notTyped });
+    await postUserMessage(config, prompt.text, sessionName, chatName, cwd, { createdAt: prompt.timestamp, labels });
     setTurnState(sessionId, "prompt", prompt.text, "saved");
     done.push("prompt");
   }

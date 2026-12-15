@@ -37,11 +37,19 @@ describe("Claude project envelopes", () => {
   test.each([
     ["an email channel event", wakeEmailChannel],
     ["thread activity", wakeThreadActivity],
-    ["a coordinator relay", relayFromCoordinator],
-    ["a project message wrapping a relay", projectMessage],
-    ["a coordinator-relay", '<coordinator-relay at="x">status update</coordinator-relay>'],
-  ])("an envelope with no human message is harness-injected: %s", (_, prompt) => {
+    ["a wake with only a system message", '<wake reason="spawn"><message from="system" trust="principal">You are a thread session.</message></wake>'],
+  ])("an envelope with no human message and no relay is harness-injected: %s", (_, prompt) => {
     expect(isHarnessInjected(prompt)).toBe(true);
+  });
+
+  // Another session's agent wrote these. They are saved, labeled as the agent's (agent-labels.ts).
+  test.each([
+    ["a coordinator relay", relayFromCoordinator, "Worker 2 finished the migration."],
+    ["a project message wrapping a relay", projectMessage, "Summarise the open PRs."],
+    ["a coordinator-relay", '<coordinator-relay at="x">status update</coordinator-relay>', "status update"],
+  ])("a relay with no human message keeps the agent's text: %s", (_, prompt, text) => {
+    expect(isHarnessInjected(prompt)).toBe(false);
+    expect(stripLeadingReminders(prompt)).toBe(text);
   });
 
   test("a project message from the human keeps its text", () => {

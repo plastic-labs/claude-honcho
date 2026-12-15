@@ -56,6 +56,8 @@ interface TurnFile {
   startedAt?: string;
   prompt?: { hash: string; state: TurnState };
   reply?: { hash: string; state: TurnState };
+  /** The last prompt Stop labeled as an agent's (see labelUntypedPrompt in stop.ts). */
+  labeled?: string;
 }
 
 function textHash(text: string): string {
@@ -98,6 +100,14 @@ export function setTurnState(sessionId: string, part: TurnPart, text: string, st
 export function getTurnState(sessionId: string, part: TurnPart, text: string): TurnState | undefined {
   const saved = readTurnFile(sessionId)[part];
   return saved?.hash === textHash(text) ? saved.state : undefined;
+}
+
+export function markPromptLabeled(sessionId: string, text: string): void {
+  writeTurnFile(sessionId, { ...readTurnFile(sessionId), labeled: textHash(text) });
+}
+
+export function isPromptLabeled(sessionId: string, text: string): boolean {
+  return readTurnFile(sessionId).labeled === textHash(text);
 }
 
 // Clean up this window's files when its session ends, so they don't accumulate.
