@@ -191,13 +191,23 @@ function honchoEnv(host: HonchoHost): Env {
   return { ...process.env, ...Object.fromEntries(legacy.map(([k, [, value]]) => [k, value])) };
 }
 
+/**
+ * The Honcho base URL without trailing slashes or a trailing `/v3`: the SDK adds
+ * the version segment to every path, so `https://api.honcho.dev/v3/` is Honcho cloud.
+ * A path prefix (a server behind a reverse proxy at `/honcho`) is kept.
+ */
+export function normalizeHonchoBaseUrl(url: string): string {
+  return url.replace(/\/+$/, "").replace(/\/v3$/, "").replace(/\/+$/, "");
+}
+
 function resolveHost(host: HonchoHost) {
-  return resolveConfig(readConfigFile(), {
+  const cfg = resolveConfig(readConfigFile(), {
     host,
     env: honchoEnv(host),
     defaults: { workspace: DEFAULT_WORKSPACE[host], aiPeer: DEFAULT_AI_PEER[host] },
     legacy: LEGACY,
   });
+  return { ...cfg, baseUrl: normalizeHonchoBaseUrl(cfg.baseUrl) };
 }
 
 /**
@@ -359,9 +369,9 @@ export function getAuthNotice(config: HonchoCLAUDEConfig): string | undefined {
   return undefined;
 }
 
-/** Get the base URL for a resolved runtime config. */
+/** The SDK's baseURL: the server's base URL as configured; the SDK adds `/v3`. */
 export function getHonchoBaseUrl(config: HonchoCLAUDEConfig): string {
-  return `${config.baseUrl}/v3`;
+  return normalizeHonchoBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL);
 }
 
 /** Client identity headers (`X-Honcho-Host`, `X-Honcho-Plugin`) for telemetry attribution. */
@@ -386,9 +396,9 @@ export function getHonchoClientOptions(config: HonchoCLAUDEConfig): HonchoClient
 
 /** Whether the config targets Honcho cloud, the API app.honcho.dev shows. */
 export function isProductionEndpoint(config: HonchoCLAUDEConfig): boolean {
-  return config.baseUrl === DEFAULT_BASE_URL;
+  return normalizeHonchoBaseUrl(config.baseUrl) === DEFAULT_BASE_URL;
 }
 
 export function getEndpointInfo(config: HonchoCLAUDEConfig): { type: string; url: string } {
-  return { type: isProductionEndpoint(config) ? "production" : "custom", url: config.baseUrl };
+  return { type: isProductionEndpoint(config) ? "production" : "custom", url: normalizeHonchoBaseUrl(config.baseUrl) };
 }

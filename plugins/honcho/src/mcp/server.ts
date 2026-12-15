@@ -23,7 +23,7 @@ import {
   getPluginVersion,
   refreshCredential,
 } from "../config.js";
-import { setClientApiKey } from "../honcho-client.js";
+import { newHonchoClient, setClientApiKey } from "../honcho-client.js";
 import { honchoSessionUrl } from "../styles.js";
 
 // ============================================
@@ -342,11 +342,11 @@ function createClients(): HonchoClients | null {
   if (!config) return null;
   return {
     config,
-    honcho: new Honcho(getHonchoClientOptions(config)),
+    honcho: newHonchoClient(getHonchoClientOptions(config)),
     // Dedicated client for dialectic queries, which run far past the shared
     // 8s timeout (≈80s at max reasoning). No retries: the chat case enforces
     // one DIALECTIC_TIMEOUT_MS deadline across the whole flow.
-    honchoDialectic: new Honcho({
+    honchoDialectic: newHonchoClient({
       ...getHonchoClientOptions(config),
       timeout: DIALECTIC_TIMEOUT_MS,
       maxRetries: 0,
