@@ -25,6 +25,8 @@ export async function createHonchoClient(
   config: HonchoCLAUDEConfig,
   overrides: Partial<HonchoClientOptions> = {}
 ): Promise<Honcho> {
+  // The SDK rejects such a name with a raw validation error; say which one instead.
+  if (config.invalid) throw new Error(config.invalid);
   await refreshCredential(config);
   return newHonchoClient({ ...getHonchoClientOptions(config), ...overrides });
 }

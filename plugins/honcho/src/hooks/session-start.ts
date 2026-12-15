@@ -56,6 +56,11 @@ export async function handleSessionStart(): Promise<void> {
     console.log(JSON.stringify({ systemMessage: "[honcho] Not configured. Run /honcho setup to connect Honcho memory." }));
     process.exit(0);
   }
+  if (config.invalid) {
+    logHook("session-start", config.invalid);
+    console.log(JSON.stringify({ systemMessage: [migrated, config.invalid].filter(Boolean).join("\n") }));
+    process.exit(0);
+  }
 
   let hookInput: HookInput = {};
   try {

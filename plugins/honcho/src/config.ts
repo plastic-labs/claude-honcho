@@ -114,6 +114,26 @@ export interface HonchoCLAUDEConfig {
   aiPeer: string;
   /** Honcho API origin (Honcho cloud unless the host block sets baseUrl) */
   baseUrl: string;
+  /** Set when a name Honcho would reject is configured: the line to show the user. */
+  invalid?: string;
+}
+
+/** What Honcho accepts as a workspace or peer id. */
+const NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+/** Why `value` can't be used as `field` (workspace, peerName, aiPeer), or undefined if it can. */
+export function invalidName(field: string, value: string): string | undefined {
+  if (NAME_PATTERN.test(value)) return undefined;
+  return `${field} "${value}" is invalid: use only letters, numbers, _ and -`;
+}
+
+/** One line for the user when the config names a workspace or peer Honcho rejects. */
+export function configProblem(config: Pick<HonchoCLAUDEConfig, "workspace" | "peerName" | "aiPeer">): string | undefined {
+  const problems = (["workspace", "peerName", "aiPeer"] as const)
+    .map((field) => invalidName(field, config[field]))
+    .filter(Boolean);
+  if (!problems.length) return undefined;
+  return `[honcho] ${problems.join("; ")}. Memory is off until it is fixed in ~/.honcho/config.json.`;
 }
 
 export function getConfigPath(): string {
@@ -234,7 +254,7 @@ export function loadConfig(host: HonchoHost = getDetectedHost()): HonchoCLAUDECo
   const cred = pickCredential(readConfigFile(), { host, baseUrl: cfg.baseUrl, env: honchoEnv(host), legacy: LEGACY });
   if (!cred) return null;
   const { token, ...authState } = cred;
-  return {
+  const config: HonchoCLAUDEConfig = {
     apiKey: token,
     auth: { ...authState, host },
     peerName: cfg.peerName,
@@ -242,6 +262,8 @@ export function loadConfig(host: HonchoHost = getDetectedHost()): HonchoCLAUDECo
     aiPeer: cfg.aiPeer,
     baseUrl: cfg.baseUrl,
   };
+  const invalid = configProblem(config);
+  return invalid ? { ...config, invalid } : config;
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   getEndpointInfo,
   getKnownHosts,
   getConfigIssues,
+  invalidName,
   legacyEnv,
   setDetectedHost,
   type HonchoCLAUDEConfig,
@@ -155,6 +156,7 @@ function handleGetConfig() {
     }
   }
 
+  if (cfg?.invalid) warnings.push(cfg.invalid);
   warnings.push(...getConfigIssues(host));
 
   // Pre-render the status card
@@ -184,7 +186,7 @@ function handleGetConfig() {
 // set_config handler
 // ============================================
 
-async function handleSetConfig(args: Record<string, unknown>) {
+export async function handleSetConfig(args: Record<string, unknown>) {
   const field = args.field;
   if (typeof field !== "string" || !field) {
     return {
@@ -194,6 +196,16 @@ async function handleSetConfig(args: Record<string, unknown>) {
   }
   const value = args.value;
   const confirm = args.confirm === true;
+
+  if (field === "workspace" || field === "peerName" || field === "aiPeer") {
+    const invalid = invalidName(field, String(value));
+    if (invalid) {
+      return {
+        content: [{ type: "text", text: JSON.stringify({ success: false, field, error: invalid }, null, 2) }],
+        isError: true,
+      };
+    }
+  }
 
   // Dangerous field gate
   if (DANGEROUS_FIELDS.has(field) && !confirm) {
@@ -339,7 +351,7 @@ interface HonchoClients {
 /** Build the Honcho clients from the current config, or null when no API key is configured. */
 function createClients(): HonchoClients | null {
   const config = loadConfig();
-  if (!config) return null;
+  if (!config || config.invalid) return null;
   return {
     config,
     honcho: newHonchoClient(getHonchoClientOptions(config)),
@@ -563,18 +575,7 @@ export async function runMcpServer(): Promise<void> {
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
 
-    clients ??= createClients();
-    if (!clients) {
-      return NOT_CONFIGURED_RESULT;
-    }
-    const { config, honcho, honchoDialectic } = clients;
-    // A hook may have refreshed the OAuth grant since the last call, which
-    // supersedes our token; re-read it and swap it in place on both clients.
-    await refreshCredential(config);
-    setClientApiKey(honcho, config.apiKey);
-    setClientApiKey(honchoDialectic, config.apiKey);
-
-    // ── Config tools (no Honcho session needed) ──
+    // ── Config tools (no Honcho client needed, so they can fix a bad config) ──
 
     if (name === "get_config") {
       return handleGetConfig();
@@ -583,6 +584,18 @@ export async function runMcpServer(): Promise<void> {
     if (name === "set_config") {
       return handleSetConfig(args as Record<string, unknown>);
     }
+
+    clients ??= createClients();
+    if (!clients) {
+      const invalid = loadConfig()?.invalid;
+      return invalid ? { content: [{ type: "text", text: invalid }], isError: true } : NOT_CONFIGURED_RESULT;
+    }
+    const { config, honcho, honchoDialectic } = clients;
+    // A hook may have refreshed the OAuth grant since the last call, which
+    // supersedes our token; re-read it and swap it in place on both clients.
+    await refreshCredential(config);
+    setClientApiKey(honcho, config.apiKey);
+    setClientApiKey(honchoDialectic, config.apiKey);
 
     // ── Peer-only tools (no session needed) ──
 

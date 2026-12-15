@@ -21,6 +21,12 @@ export async function status(): Promise<void> {
   }
 
   const endpointInfo = getEndpointInfo(config);
+  if (config.invalid) {
+    console.log(`  ${s.label("Connection")}:  ${s.error("not connected")}`);
+    console.log(`  ${s.warn(config.invalid)}`);
+    console.log("");
+    return;
+  }
 
   try {
     const honcho = await createHonchoClient(config);
