@@ -4,7 +4,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { Honcho } from "@honcho-ai/sdk";
+import { Honcho, type Message } from "@honcho-ai/sdk";
 import { existsSync, readFileSync } from "fs";
 import {
   loadConfig,
@@ -354,6 +354,25 @@ function createClients(): HonchoClients | null {
   };
 }
 
+/** The `search` tool's result: each message with who wrote it (the SDK's `peerId`). */
+export function searchResults(
+  messages: Message[],
+  conclusions: Array<{ id: string; content: string; createdAt?: string }>,
+) {
+  return {
+    messages: messages.map((msg) => ({
+      content: msg.content,
+      peerId: msg.peerId,
+      createdAt: msg.createdAt,
+    })),
+    conclusions: conclusions.map((c) => ({
+      id: c.id,
+      content: c.content,
+      createdAt: c.createdAt,
+    })),
+  };
+}
+
 export async function runMcpServer(): Promise<void> {
   setDetectedHost("claude_code");
   // Without a key the server still starts; every tool answers with setup
@@ -644,18 +663,7 @@ export async function runMcpServer(): Promise<void> {
             userPeer.conclusionsOf(config.peerName).query(query, limit, undefined, DERIVED_ONLY).catch(() => []),
           ]);
 
-          const results = {
-            messages: messages.map((msg: any) => ({
-              content: msg.content,
-              peerId: msg.peer,
-              createdAt: msg.createdAt || msg.created_at,
-            })),
-            conclusions: conclusions.map((c) => ({
-              id: c.id,
-              content: c.content,
-              createdAt: c.createdAt,
-            })),
-          };
+          const results = searchResults(messages, conclusions);
 
           return {
             content: [
