@@ -17,10 +17,25 @@ import {
   DEFAULT_BASE_URL,
   type Credential,
   type Env,
+  type LegacyReader,
 } from "@honcho-ai/harness-plugin-core";
 
-/** How 0.3.4 and earlier read the file; an unmigrated block is read and migrated through it. */
-const LEGACY = claudeHonchoReader;
+/**
+ * How 0.3.4 and earlier read the file; an unmigrated block is read and migrated
+ * through it. A setting already in the block is kept where that reader has none:
+ * a block someone wrote by hand in the current shape (`baseUrl`, `peerName`) but
+ * without `schemaVersion` would otherwise lose it on the first start.
+ */
+const LEGACY: LegacyReader = (file, host) => {
+  const old = claudeHonchoReader(file, host);
+  const block = file.hosts?.[host];
+  if (!block || typeof block !== "object") return old;
+  const kept = { ...old };
+  for (const key of ["apiKey", "peerName", "workspace", "aiPeer", "baseUrl"] as const) {
+    if (kept[key] === undefined && typeof block[key] === "string" && block[key]) kept[key] = block[key];
+  }
+  return kept;
+};
 
 export function sanitizeForSessionName(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9-_]/g, "-");
