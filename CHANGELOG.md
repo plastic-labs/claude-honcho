@@ -25,6 +25,7 @@ All notable changes to claude-honcho will be documented in this file.
 
 ### Fixed
 
+- Long messages with no newline or space to split at are no longer cut through an emoji or other surrogate pair, which saved the two halves as U+FFFD.
 - Subagent hand-backs (`<agent-message …>`) and attribute-bearing `<system-reminder …>` envelopes are no longer saved as user messages or used for recall. Genuine prompts following leading reminders are preserved across live hooks and transcript imports; similar tag names and literal XML remain user content.
 
 ### Removed

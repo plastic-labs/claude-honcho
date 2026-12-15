@@ -78,6 +78,12 @@ export function resetMessageCount(): void {
 // Under Honcho's 25k-char per-message cap, with headroom for the [Part i/N] prefix.
 const MAX_MESSAGE_SIZE = 24000;
 
+function isSurrogatePairAt(text: string, index: number): boolean {
+  const high = text.charCodeAt(index - 1);
+  const low = text.charCodeAt(index);
+  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
+}
+
 export function chunkContent(content: string, maxSize: number = MAX_MESSAGE_SIZE): string[] {
   if (content.length <= maxSize) {
     return [content];
@@ -101,6 +107,10 @@ export function chunkContent(content: string, maxSize: number = MAX_MESSAGE_SIZE
     if (splitIndex <= 0 || splitIndex < maxSize * 0.25) {
       // No good boundary, hard split
       splitIndex = maxSize;
+      if (isSurrogatePairAt(remaining, splitIndex)) {
+        // Keep the pair whole. maxSize 1 can't fit one, so emit it alone.
+        splitIndex = splitIndex > 1 ? splitIndex - 1 : 2;
+      }
     }
 
     chunks.push(remaining.slice(0, splitIndex));
