@@ -1,7 +1,8 @@
 import { Session, Peer } from "@honcho-ai/sdk";
-import { initHook, loadConfig, getSessionName, getCachedStdin, readStdinText, isLoggingEnabled, type HonchoCLAUDEConfig } from "../config.js";
+import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, isLoggingEnabled, isMessageSavingEnabled, type HonchoCLAUDEConfig } from "../config.js";
 import { setTurnState } from "../state.js";
 import { createHonchoClient } from "../honcho-client.js";
+import { joinSharedSession } from "../skills/backfill.js";
 import { existsSync, readFileSync } from "fs";
 import { chunkContent, addMessagesBatched } from "../cache.js";
 import { logHook, logApiCall, setLogContext } from "../log.js";
@@ -148,8 +149,17 @@ function readTranscriptTurnBlocks(transcriptPath: string): TurnBlock[] {
 
 /** Save one turn's assistant blocks as the AI peer: the last is the response, earlier
  *  ones intermediate. Throws if the upload fails. */
-export async function uploadTurn(config: HonchoCLAUDEConfig, sessionName: string, turnMessages: TurnBlock[], hook: string): Promise<void> {
+export async function uploadTurn(
+  config: HonchoCLAUDEConfig,
+  sessionName: string,
+  turnMessages: TurnBlock[],
+  hook: string,
+  chatName: string | null,
+  cwd: string,
+): Promise<void> {
   const honcho = await createHonchoClient(config);
+  await joinSharedSession(honcho, config.workspace, sessionName, chatName, cwd)
+    .catch((e) => logHook(hook, `Could not join the shared session: ${e}`));
 
   // Local peer handle, no get-or-create hop (see postUserMessage in user-prompt.ts).
   const noEnsure = () => Promise.resolve();
@@ -179,6 +189,10 @@ export async function uploadTurn(config: HonchoCLAUDEConfig, sessionName: string
 export async function handleStop(): Promise<void> {
   const config = loadConfig();
   if (!config) {
+    process.exit(0);
+  }
+  // A repo-local config can keep a project's messages out of Honcho.
+  if (!isMessageSavingEnabled()) {
     process.exit(0);
   }
 
@@ -220,7 +234,7 @@ export async function handleStop(): Promise<void> {
   const reply = turnMessages[turnMessages.length - 1].text;
   if (hookInput.session_id) setTurnState(hookInput.session_id, "reply", reply, "pending");
   try {
-    await uploadTurn(config, sessionName, turnMessages, "stop");
+    await uploadTurn(config, sessionName, turnMessages, "stop", getChatSessionName(hookInput.session_id), cwd);
     if (hookInput.session_id) setTurnState(hookInput.session_id, "reply", reply, "saved");
     logHook("stop", `Saved ${turnMessages.length} assistant message(s)`);
   } catch (error) {

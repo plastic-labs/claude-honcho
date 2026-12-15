@@ -1,6 +1,7 @@
 import { Session, Peer } from "@honcho-ai/sdk";
-import { initHook, loadConfig, getSessionName, getCachedStdin, readStdinText } from "../config.js";
+import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, isMessageSavingEnabled } from "../config.js";
 import { createHonchoClient } from "../honcho-client.js";
+import { joinSharedSession } from "../skills/backfill.js";
 import { chunkContent, addMessagesBatched } from "../cache.js";
 import { logHook, logApiCall, setLogContext } from "../log.js";
 import { isHarnessInjected, isSlashCommand, stripLeadingReminders } from "../prompt-filters.js";
@@ -27,6 +28,10 @@ interface HookInput {
 export async function handleSaveUserMessage(): Promise<void> {
   const config = loadConfig();
   if (!config) {
+    process.exit(0);
+  }
+  // A repo-local config can keep a project's messages out of Honcho.
+  if (!isMessageSavingEnabled()) {
     process.exit(0);
   }
 
@@ -63,7 +68,7 @@ export async function handleSaveUserMessage(): Promise<void> {
   const sessionId = hookInput.session_id!;
   setTurnState(sessionId, "prompt", text, "pending");
   try {
-    await postUserMessage(config, text, sessionName);
+    await postUserMessage(config, text, sessionName, getChatSessionName(sessionId), cwd);
     setTurnState(sessionId, "prompt", text, "saved");
   } catch (e) {
     logHook("save-user-message", `Upload failed: ${e}`);
@@ -79,10 +84,14 @@ export async function postUserMessage(
   config: any,
   prompt: string,
   sessionName: string,
+  chatName: string | null,
+  cwd: string,
   createdAt: string = new Date().toISOString(),
 ): Promise<void> {
   const honcho = await createHonchoClient(config);
   const noEnsure = () => Promise.resolve();
+  await joinSharedSession(honcho, config.workspace, sessionName, chatName, cwd)
+    .catch((e) => logHook("save-user-message", `Could not join the shared session: ${e}`));
 
   const userPeer = new Peer(config.peerName, honcho.workspaceId, honcho.http, undefined, undefined, noEnsure);
   const messages = chunkContent(prompt).map((chunk) => userPeer.message(chunk, { createdAt }));

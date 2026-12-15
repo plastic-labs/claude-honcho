@@ -1,5 +1,5 @@
 import { Session } from "@honcho-ai/sdk";
-import { initHook, loadConfig, getSessionName, getCachedStdin, readStdinText, type HonchoCLAUDEConfig } from "../config.js";
+import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, isMessageSavingEnabled, type HonchoCLAUDEConfig } from "../config.js";
 import { createHonchoClient } from "../honcho-client.js";
 import { chunkContent } from "../cache.js";
 import { clearSessionFiles, getSessionStartedAt, getTurnState, setTurnState, type TurnPart, type TurnState } from "../state.js";
@@ -51,6 +51,8 @@ export async function flushFinalTurn(
 ): Promise<string> {
   const sessionId = hookInput.session_id;
   if (!sessionId || !hookInput.transcript_path) return "no transcript";
+  const chatName = getChatSessionName(sessionId);
+  const cwd = hookInput.workspace_roots?.[0] || hookInput.cwd || process.cwd();
   const startedAt = getSessionStartedAt(sessionId);
   if (!startedAt) return "no session start recorded in this run";
   const thisRun = (ts?: string) => !!ts && ts >= startedAt;
@@ -69,7 +71,7 @@ export async function flushFinalTurn(
   // The prompt first, so it stays ahead of the reply in the session.
   const prompt = getLastUserPrompt(hookInput.transcript_path);
   if (prompt && thisRun(prompt.timestamp) && await needs("prompt", config.peerName, prompt.text)) {
-    await postUserMessage(config, prompt.text, sessionName, prompt.timestamp);
+    await postUserMessage(config, prompt.text, sessionName, chatName, cwd, prompt.timestamp);
     setTurnState(sessionId, "prompt", prompt.text, "saved");
     done.push("prompt");
   }
@@ -78,7 +80,7 @@ export async function flushFinalTurn(
   if (blocks.length) {
     const reply = blocks[blocks.length - 1].text;
     if (await needs("reply", config.aiPeer, reply)) {
-      await uploadTurn(config, sessionName, blocks, "session-end");
+      await uploadTurn(config, sessionName, blocks, "session-end", chatName, cwd);
       setTurnState(sessionId, "reply", reply, "saved");
       done.push(`${blocks.length} assistant message(s)`);
     }
@@ -114,7 +116,8 @@ export async function handleSessionEnd(): Promise<void> {
   setLogContext(cwd, sessionName ?? undefined);
   logHook("session-end", `Session ending`, { reason });
 
-  if (sessionName && !config.invalid) {
+  // A repo-local config can keep a project's messages out of Honcho.
+  if (sessionName && !config.invalid && isMessageSavingEnabled()) {
     try {
       logHook("session-end", await flushFinalTurn(config, hookInput, sessionName));
     } catch (error) {

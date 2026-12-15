@@ -2,6 +2,7 @@ import { readFileSync } from "fs";
 import { isCloud, readConfigFile, suggestPeerName } from "@honcho-ai/harness-plugin-core";
 import {
   loadConfig,
+  loadGlobalConfig,
   saveConfig,
   getConfigPath,
   configExists,
@@ -9,6 +10,7 @@ import {
   saveHostApiKey,
   describeAuth,
   getConfiguredOrigin,
+  getGlobalOrigin,
   type HonchoCLAUDEConfig,
 } from "../config.js";
 import { createHonchoClient } from "../honcho-client.js";
@@ -66,7 +68,9 @@ export async function state(): Promise<Record<string, unknown>> {
     .map(([h, b]) => ({ host: h, peerName: b.peerName as string }));
   return {
     connected: !!config,
-    canSignIn: isCloud(getConfiguredOrigin()),
+    // Signing in makes Honcho cloud the global server (saveGrant drops the block's key
+    // and URL), so a project on cloud does not offer it over a self-hosted global config.
+    canSignIn: isCloud(getConfiguredOrigin()) && isCloud(getGlobalOrigin()),
     hasName: typeof hosts.claude_code?.peerName === "string" || !!process.env.HONCHO_PEER_NAME,
     suggestedName: suggestPeerName(file),
     others,
@@ -119,7 +123,8 @@ export async function saveApiKey(key: string): Promise<Reply> {
   let previous: string | undefined;
   try { previous = JSON.parse(readFileSync(getConfigPath(), "utf-8")).hosts?.claude_code?.apiKey; } catch { /* no config yet */ }
   await saveHostApiKey(key);
-  const config = loadConfig();
+  // The key goes to the global config, so check it there, not against a repo-local key.
+  const config = loadGlobalConfig();
   const problem = config ? await validate(config) : "Could not read the config.";
   if (problem) {
     await saveHostApiKey(previous);

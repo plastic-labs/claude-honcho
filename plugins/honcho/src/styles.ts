@@ -1,4 +1,4 @@
-import { isProductionEndpoint, type HonchoCLAUDEConfig } from "./config.js";
+import { dashboardSessionUrl, isProductionEndpoint, type HonchoCLAUDEConfig } from "./config.js";
 
 /**
  * Shared color scheme and styling utilities for honcho CLI
@@ -148,9 +148,12 @@ export function highlight(text: string): string {
   return `${colors.peach}${text}${colors.reset}`;
 }
 
-/** Honcho app URL for a session, or null when the endpoint isn't Honcho cloud. */
+/**
+ * Honcho app URL for a session. Off Honcho cloud, the session's link in the
+ * user's own dashboard when the config sets `dashboardUrl`, else null.
+ */
 export function honchoSessionUrl(config: HonchoCLAUDEConfig, sessionName: string): string | null {
-  if (!isProductionEndpoint(config)) return null;
+  if (!isProductionEndpoint(config)) return dashboardSessionUrl(config, sessionName);
   return `https://app.honcho.dev/explore?workspace=${encodeURIComponent(config.workspace)}&view=sessions&session=${encodeURIComponent(sessionName)}`;
 }
 
