@@ -79,7 +79,7 @@ async function script($: EngineInterface, name: string, args: string[], timeoutM
   const argv = (await $.fs.exists(built))
     ? ['node', built, ...args]
     : ['bun', 'run', `${$.plugin.root}/src/skills/${name}.ts`, ...args]
-  return $.process.run(argv, { timeoutMs, stdin, env: { CLAUDE_CODE_SESSION_ID: await $.session.id() } })
+  return $.process.run(argv, { timeoutMs, stdin, env: { CLAUDE_CODE_SESSION_ID: await $.session.id(), CLAUDE_PLUGIN_ROOT: $.plugin.root } })
 }
 
 async function runner($: EngineInterface, args: string[], stdin?: string): Promise<Reply<unknown>> {

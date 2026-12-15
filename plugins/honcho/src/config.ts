@@ -128,28 +128,30 @@ export function configExists(): boolean {
   return existsSync(configPath());
 }
 
+/** The version in the nearest `.claude-plugin/plugin.json` at or above `dir`, else "unknown". */
+export function findPluginVersion(dir: string): string {
+  for (let d = dir; ; d = dirname(d)) {
+    try {
+      const version = (JSON.parse(readFileSync(join(d, ".claude-plugin", "plugin.json"), "utf-8")) as { version?: unknown }).version;
+      if (typeof version === "string" && version) return version;
+    } catch {
+      // Not here; try the parent
+    }
+    if (dirname(d) === d) return "unknown";
+  }
+}
+
 /**
  * The plugin's own version, read from plugin.json — the same source the
  * version-check script uses. Returns "unknown" when the manifest can't be
  * located, so callers never advertise a stale hardcoded number.
  */
 export function getPluginVersion(): string {
-  // CLAUDE_PLUGIN_ROOT when the host sets it; otherwise one hop up from this
-  // module, which holds in both layouts (src/ in dev, the dist/ chunk bundled).
+  // CLAUDE_PLUGIN_ROOT when the host sets it; otherwise the nearest manifest above
+  // this module, which sits at a different depth in each bundle (dist/, dist/skills/).
   const root = process.env.CLAUDE_PLUGIN_ROOT;
-  const candidates = [
-    ...(root ? [join(root, ".claude-plugin", "plugin.json")] : []),
-    fileURLToPath(new URL("../.claude-plugin/plugin.json", import.meta.url)),
-  ];
-  for (const manifest of candidates) {
-    try {
-      const version = (JSON.parse(readFileSync(manifest, "utf-8")) as { version?: unknown }).version;
-      if (typeof version === "string" && version) return version;
-    } catch {
-      // Try the next candidate
-    }
-  }
-  return "unknown";
+  const fromRoot = root ? findPluginVersion(root) : "unknown";
+  return fromRoot !== "unknown" ? fromRoot : findPluginVersion(dirname(fileURLToPath(import.meta.url)));
 }
 
 /** `HONCHO_ENDPOINT` from 0.3.4 and earlier as a base URL: `local` is a local Honcho, a URL is used as is. */
