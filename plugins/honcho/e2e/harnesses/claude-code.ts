@@ -139,7 +139,7 @@ function claudeCodeScript(turns: Turn[]): (body: any) => { blocks: Block[]; note
       const text = textOf(messages[i].content);
       const name = text.includes(RECALL_PROMPT) ? "recall"
         : text.includes("<task-notification>") ? "wakeup"
-        : text.includes(turns[1].prompt) ? "turn2"
+        : turns[1] && text.includes(turns[1].prompt) ? "turn2"
         : text.includes(turns[0].prompt) ? "turn1"
         : null;
       if (!name) continue;

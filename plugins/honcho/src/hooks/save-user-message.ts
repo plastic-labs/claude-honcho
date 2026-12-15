@@ -4,6 +4,7 @@ import { createHonchoClient } from "../honcho-client.js";
 import { chunkContent, addMessagesBatched } from "../cache.js";
 import { logHook, logApiCall, setLogContext } from "../log.js";
 import { isHarnessInjected, isSlashCommand, stripLeadingReminders } from "../prompt-filters.js";
+import { setTurnState } from "../state.js";
 
 interface HookInput {
   prompt?: string;
@@ -58,8 +59,12 @@ export async function handleSaveUserMessage(): Promise<void> {
     process.exit(0);
   }
 
+  const text = stripLeadingReminders(prompt);
+  const sessionId = hookInput.session_id!;
+  setTurnState(sessionId, "prompt", text, "pending");
   try {
-    await postUserMessage(config, stripLeadingReminders(prompt), sessionName);
+    await postUserMessage(config, text, sessionName);
+    setTurnState(sessionId, "prompt", text, "saved");
   } catch (e) {
     logHook("save-user-message", `Upload failed: ${e}`);
   }
@@ -70,16 +75,16 @@ export async function handleSaveUserMessage(): Promise<void> {
 // Upload a user prompt. SessionStart already created the session/peers, so we
 // use local handles with a noEnsure stub to skip the get-or-create round-trip,
 // falling back to a real lookup only if the direct POST fails.
-async function postUserMessage(
+export async function postUserMessage(
   config: any,
   prompt: string,
   sessionName: string,
+  createdAt: string = new Date().toISOString(),
 ): Promise<void> {
   const honcho = await createHonchoClient(config);
   const noEnsure = () => Promise.resolve();
 
   const userPeer = new Peer(config.peerName, honcho.workspaceId, honcho.http, undefined, undefined, noEnsure);
-  const createdAt = new Date().toISOString();
   const messages = chunkContent(prompt).map((chunk) => userPeer.message(chunk, { createdAt }));
 
   logApiCall("session.addMessages", "POST", `user prompt (${prompt.length} chars, ${messages.length} msg, direct)`);

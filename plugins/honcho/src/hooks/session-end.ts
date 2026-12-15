@@ -2,9 +2,10 @@ import { Session } from "@honcho-ai/sdk";
 import { initHook, loadConfig, getSessionName, getCachedStdin, readStdinText, type HonchoCLAUDEConfig } from "../config.js";
 import { createHonchoClient } from "../honcho-client.js";
 import { chunkContent } from "../cache.js";
-import { clearSessionFiles, getTurnState, setTurnState, type TurnState } from "../state.js";
+import { clearSessionFiles, getSessionStartedAt, getTurnState, setTurnState, type TurnPart, type TurnState } from "../state.js";
 import { logHook, setLogContext } from "../log.js";
-import { getCurrentTurnAssistantMessages, uploadTurn, type TurnBlock } from "./stop.js";
+import { getCurrentTurnAssistantMessages, getLastUserPrompt, uploadTurn } from "./stop.js";
+import { postUserMessage } from "./save-user-message.js";
 
 
 interface HookInput {
@@ -13,23 +14,22 @@ interface HookInput {
   cwd?: string;
   reason?: string;
   workspace_roots?: string[];
-  last_assistant_message?: string;
 }
 
-/** Whether the AI peer's latest messages in the session already hold `reply`. */
-async function replyLanded(config: HonchoCLAUDEConfig, sessionName: string, reply: string): Promise<boolean> {
+/** Whether `peer`'s latest messages in the session already hold `text`. */
+async function landed(config: HonchoCLAUDEConfig, sessionName: string, peer: string, text: string): Promise<boolean> {
   const honcho = await createHonchoClient(config, { timeout: 3000, maxRetries: 0 });
   const noEnsure = () => Promise.resolve();
   const session = new Session(sessionName, honcho.workspaceId, honcho.http, undefined, undefined, noEnsure);
   const page = await session.messages({ size: 20, reverse: true });
-  const first = chunkContent(reply)[0].trim();
-  return page.items.some((m) => m.peerId === config.aiPeer && m.content.trim() === first);
+  const first = chunkContent(text)[0].trim();
+  return page.items.some((m) => m.peerId === peer && m.content.trim() === first);
 }
 
 /**
- * What SessionEnd does with the last turn's reply, given what the Stop hook
- * recorded for it: nothing once Stop saved it; check Honcho when Stop started
- * but may have been cancelled mid-upload; upload when Stop never got to it.
+ * What SessionEnd does with the last prompt or reply, given what its upload hook
+ * recorded: nothing once the hook saved it; check Honcho when the hook started but
+ * may have been cancelled mid-upload; upload when the hook never got to it.
  */
 export function finalTurnAction(state: TurnState | undefined): "none" | "check" | "upload" {
   if (state === "saved") return "none";
@@ -37,10 +37,12 @@ export function finalTurnAction(state: TurnState | undefined): "none" | "check" 
 }
 
 /**
- * Save the last turn's reply if the Stop hook didn't. Stop runs async, and a
- * one-shot `claude -p` exits right after the reply and cancels it, so the final
- * turn was never saved. SessionEnd runs synchronously at exit. In an interactive
- * session Stop has long finished, so this touches no network.
+ * Save the last turn if its async upload hooks didn't. A one-shot `claude -p`
+ * exits right after the reply and cancels Stop (and save-user-message, when the
+ * model is quick), so the final turn was never saved. SessionEnd runs
+ * synchronously at exit. Only this run's turns count (after its session start),
+ * so exiting a resumed chat never uploads an earlier turn again. In an
+ * interactive session the hooks have long finished, so this touches no network.
  */
 export async function flushFinalTurn(
   config: HonchoCLAUDEConfig,
@@ -49,24 +51,45 @@ export async function flushFinalTurn(
 ): Promise<string> {
   const sessionId = hookInput.session_id;
   if (!sessionId || !hookInput.transcript_path) return "no transcript";
-  const blocks: TurnBlock[] = getCurrentTurnAssistantMessages(hookInput.transcript_path, hookInput.last_assistant_message);
-  if (blocks.length === 0) return "no assistant reply";
-  const reply = blocks[blocks.length - 1].text;
-  const action = finalTurnAction(getTurnState(sessionId, reply));
-  if (action === "none") return "last reply already saved";
-  if (action === "check" && await replyLanded(config, sessionName, reply)) {
-    setTurnState(sessionId, reply, "saved");
-    return "last reply already saved";
+  const startedAt = getSessionStartedAt(sessionId);
+  if (!startedAt) return "no session start recorded in this run";
+  const thisRun = (ts?: string) => !!ts && ts >= startedAt;
+  const done: string[] = [];
+
+  const needs = async (part: TurnPart, peer: string, text: string) => {
+    const action = finalTurnAction(getTurnState(sessionId, part, text));
+    if (action === "none") return false;
+    if (action === "check" && await landed(config, sessionName, peer, text)) {
+      setTurnState(sessionId, part, text, "saved");
+      return false;
+    }
+    return true;
+  };
+
+  // The prompt first, so it stays ahead of the reply in the session.
+  const prompt = getLastUserPrompt(hookInput.transcript_path);
+  if (prompt && thisRun(prompt.timestamp) && await needs("prompt", config.peerName, prompt.text)) {
+    await postUserMessage(config, prompt.text, sessionName, prompt.timestamp);
+    setTurnState(sessionId, "prompt", prompt.text, "saved");
+    done.push("prompt");
   }
-  await uploadTurn(config, sessionName, blocks, "session-end");
-  setTurnState(sessionId, reply, "saved");
-  return `saved the last turn (${blocks.length} assistant message(s)) that Stop did not`;
+
+  const blocks = getCurrentTurnAssistantMessages(hookInput.transcript_path).filter((b) => thisRun(b.timestamp));
+  if (blocks.length) {
+    const reply = blocks[blocks.length - 1].text;
+    if (await needs("reply", config.aiPeer, reply)) {
+      await uploadTurn(config, sessionName, blocks, "session-end");
+      setTurnState(sessionId, "reply", reply, "saved");
+      done.push(`${blocks.length} assistant message(s)`);
+    }
+  }
+  return done.length ? `saved the last turn's ${done.join(" and ")}, which the async hooks did not` : "last turn already saved";
 }
 
 /**
  * SessionEnd hook. On /exit the harness aborts slow hooks and surfaces
  * "SessionEnd hook failed: Hook cancelled", so it touches the network only when
- * the Stop hook didn't save the last reply (see flushFinalTurn).
+ * the async hooks didn't save the last turn (see flushFinalTurn).
  */
 export async function handleSessionEnd(): Promise<void> {
   const config = loadConfig();

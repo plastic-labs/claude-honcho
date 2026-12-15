@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "fs";
 import { chunkContent, addMessagesBatched } from "../cache.js";
 import { logHook, logApiCall, setLogContext } from "../log.js";
 import { visStopMessage } from "../visual.js";
-import { isEnvelope, isHarnessInjected, isSlashCommand } from "../prompt-filters.js";
+import { isEnvelope, isHarnessInjected, isSlashCommand, stripLeadingReminders } from "../prompt-filters.js";
 
 interface HookInput {
   session_id?: string;
@@ -79,6 +79,28 @@ export function getCurrentTurnAssistantMessages(transcriptPath: string, lastAssi
   const last = lastAssistantMessage?.trim();
   if (last && blocks[blocks.length - 1]?.text.trim() !== last) blocks.push({ text: last });
   return blocks;
+}
+
+/** The last prompt the user typed in the transcript, as the live hook saves it. */
+export function getLastUserPrompt(transcriptPath: string): TurnBlock | undefined {
+  if (!transcriptPath || !existsSync(transcriptPath)) return undefined;
+  let lines: string[];
+  try {
+    lines = readFileSync(transcriptPath, "utf-8").trim().split("\n").filter((l) => l.trim());
+  } catch {
+    return undefined;
+  }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const entry: TranscriptEntry = JSON.parse(lines[i]);
+      if ((entry.type || entry.role) !== "user" || !isRealUserPrompt(entry)) continue;
+      const text = stripLeadingReminders(userText(entry)).trim();
+      if (text) return { text, timestamp: entry.timestamp };
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
 }
 
 function readTranscriptTurnBlocks(transcriptPath: string): TurnBlock[] {
@@ -196,10 +218,10 @@ export async function handleStop(): Promise<void> {
   logHook("stop", `Capturing ${turnMessages.length} assistant message(s) this turn`);
 
   const reply = turnMessages[turnMessages.length - 1].text;
-  if (hookInput.session_id) setTurnState(hookInput.session_id, reply, "pending");
+  if (hookInput.session_id) setTurnState(hookInput.session_id, "reply", reply, "pending");
   try {
     await uploadTurn(config, sessionName, turnMessages, "stop");
-    if (hookInput.session_id) setTurnState(hookInput.session_id, reply, "saved");
+    if (hookInput.session_id) setTurnState(hookInput.session_id, "reply", reply, "saved");
     logHook("stop", `Saved ${turnMessages.length} assistant message(s)`);
   } catch (error) {
     logHook("stop", `Upload failed: ${error}`, { error: String(error) });

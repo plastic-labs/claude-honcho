@@ -5,7 +5,7 @@ import { createHonchoClient } from "../honcho-client.js";
 import { renderSessionStart } from "../injection.js";
 import { resetMessageCount } from "../cache.js";
 import { Spinner } from "../spinner.js";
-import { setSessionLink } from "../state.js";
+import { markSessionStarted, setSessionLink } from "../state.js";
 import { honchoSessionUrl } from "../styles.js";
 import { getSessionScopes } from "../git.js";
 import { logHook, logApiCall, logFlow, logAsync, setLogContext } from "../log.js";
@@ -88,6 +88,8 @@ export async function handleSessionStart(): Promise<void> {
   // version recorded (it predates the upgrade, or its start failed) has no
   // Honcho session yet, so that is created with its scopes.
   const source = hookInput.source ?? "startup";
+  // SessionEnd saves only what this run's hooks were cut off from (see session-end.ts).
+  if (claudeInstanceId) markSessionStarted(claudeInstanceId, source === "compact");
   if (source === "resume") {
     setSessionLink(honchoSessionUrl(config, sessionName), sessionName, claudeInstanceId);
     if (!isLiveSession(config.workspace, sessionName)) {
