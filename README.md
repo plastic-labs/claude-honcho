@@ -278,7 +278,7 @@ That's the statusLine script older versions of `/honcho:setup` installed. It's n
 
 Via config file:
 ```json
-{ "hosts": { "claude_code": { "baseUrl": "http://localhost:8000" } } }
+{ "hosts": { "claude_code": { "baseUrl": "http://localhost:8000", "schemaVersion": 2 } } }
 ```
 
 Or via env var:
