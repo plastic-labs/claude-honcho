@@ -77,6 +77,20 @@ function humanText(envelope: string): string {
   return said.filter(Boolean).join("\n\n");
 }
 
+/**
+ * An envelope body's text: the user's `<cited>` messages and every tag removed,
+ * repeated until nothing changes so no tag survives split around another one.
+ * Entities are left for unescapeXml, so what the agent wrote as `&lt;b&gt;` stays text.
+ */
+function withoutMarkup(body: string): string {
+  let text = body;
+  for (let before = ""; before !== text; ) {
+    before = text;
+    text = text.replace(CITED, "").replace(/<[^<>]*>/g, "");
+  }
+  return text;
+}
+
 /** A relay another Claude session sent: its attributes and the text it wrote. */
 export interface Relay {
   /** Who sent it (`from`), e.g. "coordinator". */
@@ -102,7 +116,7 @@ export function agentRelay(prompt: string): Relay | undefined {
   const [, attrs, body] = match;
   const attr = (name: string) => new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(attrs)?.[1] || undefined;
   const notes = [...body.matchAll(NOTE)].map(([, note]) => note);
-  const written = notes.length ? notes.join("\n\n") : body.replace(CITED, "").replace(/<[^>]+>/g, "");
+  const written = notes.length ? notes.join("\n\n") : withoutMarkup(body);
   const text = unescapeXml(written.split("\n").map((l) => l.trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim());
   if (!text) return undefined;
   return { from: attr("from"), session: attr("session"), reason: attr("reason"), text };

@@ -40,8 +40,11 @@ describe("relays another session's agent sent", () => {
     expect(agentLabels(wakeFromHuman, { parent: "p", opening: true, notTyped: true })).toBeUndefined();
   });
 
-  test("a relay without notes keeps its text, without tags", () => {
+  test("a relay without notes keeps its text, without tags; escaped text stays text", () => {
     expect(stripLeadingReminders('<relay from="coordinator">Worker <b>2</b> finished.</relay>')).toBe("Worker 2 finished.");
+    expect(stripLeadingReminders('<relay from="coordinator">Use &lt;b&gt; tags<cited author="user">mine</cited>.</relay>')).toBe("Use <b> tags.");
+    // A tag split around another one is removed too.
+    expect(stripLeadingReminders('<relay from="coordinator">a<sc<i>ript>b</relay>')).toBe("ab");
   });
 
   test("an empty relay is harness-injected", () => {
