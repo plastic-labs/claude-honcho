@@ -31,8 +31,41 @@ const HARNESS_INJECTED_PATTERNS = [
 // background-task status); the user's text follows them.
 const LEADING_REMINDERS = /^(?:\s*<system-reminder(?=[\s>])[^>]*>[\s\S]*?<\/system-reminder>)+\s*/;
 
+// Claude project envelopes that carry a turn in the user slot: `<wake …>` (holding
+// `<message>`s, notes, channel events), `<relay …>` / `<coordinator-relay …>` from
+// another Claude session, and `<project_claude_message …>`. Only a `<message>`
+// with from="human" is the user's; everything else is bookkeeping.
+const ENVELOPE = /^<(wake|relay|coordinator-relay|project_claude_message)(?=[\s/>])/;
+const HUMAN_MESSAGE = /<message(?=[\s>])([^>]*)>([\s\S]*?)<\/message>/g;
+
+/** Whether the prompt is a Claude project envelope (see ENVELOPE). */
+export function isEnvelope(prompt: string): boolean {
+  return ENVELOPE.test(prompt.replace(LEADING_REMINDERS, "").trim());
+}
+
+function unescapeXml(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/** The human's text in an envelope, joined by blank lines; "" when it has none. */
+function unwrapEnvelope(prompt: string): string {
+  const said: string[] = [];
+  for (const [, attrs, body] of prompt.matchAll(HUMAN_MESSAGE)) {
+    if (/\bfrom="human"/.test(attrs)) said.push(unescapeXml(body.trim()));
+  }
+  return said.filter(Boolean).join("\n\n");
+}
+
+/** The text the user typed: leading reminders removed, and a Claude project envelope unwrapped. */
 export function stripLeadingReminders(prompt: string): string {
-  return prompt.replace(LEADING_REMINDERS, "");
+  const stripped = prompt.replace(LEADING_REMINDERS, "");
+  return ENVELOPE.test(stripped.trim()) ? unwrapEnvelope(stripped) : stripped;
 }
 
 // A typed slash command or skill invocation, recorded as
