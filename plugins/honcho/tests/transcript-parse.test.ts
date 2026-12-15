@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { parseTranscriptForBackfill } from "../src/skills/transcript-parse";
+import { findTranscripts, parseTranscriptForBackfill } from "../src/skills/transcript-parse";
 import { attributedReminder, injectedPrompts, userPrompts } from "./harness-fixtures";
 
 function transcript(lines: object[]): string {
@@ -42,5 +42,35 @@ describe("parseTranscriptForBackfill", () => {
     ]);
     const users = parseTranscriptForBackfill(path).messages.filter((m) => m.role === "user");
     expect(users.map((m) => m.content)).toEqual(["do the thing"]);
+  });
+});
+
+describe("compaction summaries", () => {
+  // Recorded with Claude Code 2.1.347: a prompt, /compact, then a follow-up.
+  const compacted = join(import.meta.dir, "fixtures", "compacted-transcript.jsonl");
+
+  test("are not imported as the user's messages", () => {
+    const { messages } = parseTranscriptForBackfill(compacted);
+    expect(messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual([
+      "My favourite animal is the zebra. Reply with one short sentence.",
+      "What is my favourite animal? One word.",
+    ]);
+    expect(messages.some((m) => m.content.includes("continued from a previous conversation"))).toBe(false);
+  });
+});
+
+describe("findTranscripts", () => {
+  test("reads $CLAUDE_CONFIG_DIR/projects when it is set", () => {
+    const dir = mkdtempSync(join(tmpdir(), "claude-config-"));
+    mkdirSync(join(dir, "projects", "-repo"), { recursive: true });
+    writeFileSync(join(dir, "projects", "-repo", "abc.jsonl"), "{}\n");
+    const before = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = dir;
+    try {
+      expect(findTranscripts(30).map((t) => t.path)).toEqual([join(dir, "projects", "-repo", "abc.jsonl")]);
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = before;
+    }
   });
 });

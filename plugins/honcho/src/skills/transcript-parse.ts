@@ -118,10 +118,14 @@ export function parseTranscriptForBackfill(transcriptPath: string): {
   return { messages, sessionId, cwd };
 }
 
-const PROJECTS_DIR = join(homedir(), ".claude", "projects");
+/** Where Claude Code keeps transcripts: `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`. */
+function projectsDir(): string {
+  return join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
+}
 
-/** All transcript files under ~/.claude/projects modified within `days`. */
+/** All transcript files under the projects directory modified within `days`. */
 export function findTranscripts(days: number): Array<{ path: string; mtimeMs: number }> {
+  const PROJECTS_DIR = projectsDir();
   if (!existsSync(PROJECTS_DIR)) return [];
   const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
   const out: Array<{ path: string; mtimeMs: number }> = [];
