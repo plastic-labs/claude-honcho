@@ -25,6 +25,14 @@ All notable changes to claude-honcho will be documented in this file.
 
 ### Fixed
 
+- A one-shot `claude -p` run saves its last turn. Claude Code exits right after the reply and cancels the async hooks that upload it; the SessionEnd hook now saves whatever they were cut off from, and only for that run's turns.
+- `/honcho import` no longer saves Claude Code's compaction summaries as your messages, and finds transcripts under `$CLAUDE_CONFIG_DIR/projects` when `CLAUDE_CONFIG_DIR` is set.
+- Prompts that arrive wrapped in a Claude project envelope (`<wake>`, `<relay>`, `<coordinator-relay>`, `<project_claude_message>`) save only what you typed, the text of the `from="human"` message. An envelope with no message from you is not saved as yours.
+- A `hosts.claude_code` block written by hand without `schemaVersion` keeps its `baseUrl` and `peerName` on the first start. Before, the upgrade removed them and the plugin used Honcho cloud under your login name.
+- A `baseUrl` with a path, such as a self-hosted Honcho behind a reverse proxy at `/honcho`, keeps its path. `https://api.honcho.dev/v3/` counts as Honcho cloud and shows the session link.
+- An invalid `workspace`, `peerName` or `aiPeer` (anything but letters, numbers, `_` and `-`) is named in one line at session start and in `/honcho status`, instead of a raw validation error. `set_config` refuses such a value.
+- `/honcho import`, `/honcho status` and the pane report the plugin's version to Honcho instead of `unknown`.
+- The `search` tool returns who wrote each message (`peerId`). Thanks to @thinmintdev (#69).
 - Subagent hand-backs (`<agent-message …>`) and attribute-bearing `<system-reminder …>` envelopes are no longer saved as user messages or used for recall. Genuine prompts following leading reminders are preserved across live hooks and transcript imports; similar tag names and literal XML remain user content.
 
 ### Removed
