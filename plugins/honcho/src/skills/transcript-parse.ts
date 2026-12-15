@@ -13,6 +13,8 @@ export interface TranscriptEntry {
   timestamp?: string;
   isMeta?: boolean;
   isSidechain?: boolean;
+  /** Claude Code's summary of the chat after a compaction, written in the user slot. */
+  isCompactSummary?: boolean;
   sessionId?: string;
   cwd?: string;
   message?: {
@@ -37,7 +39,7 @@ function entryType(entry: TranscriptEntry): string | undefined {
 
 /** Same prompt classifier as the live hooks; literal XML is still user text. */
 function isRealUserPrompt(entry: TranscriptEntry): boolean {
-  if (entry.isMeta) return false;
+  if (entry.isMeta || entry.isCompactSummary) return false;
   const text = userText(entry);
   return !isHarnessInjected(text) && !isSlashCommand(text);
 }
@@ -67,8 +69,8 @@ function readLines(transcriptPath: string): string[] {
 
 /**
  * Full-conversation parse: user + assistant messages in order, each with its
- * timestamp, plus the Claude Code session id. Skips isMeta / isSidechain
- * / tool-result-only / harness-injected turns / slash commands.
+ * timestamp, plus the Claude Code session id. Skips isMeta / isSidechain /
+ * compaction summaries / tool-result-only / harness-injected turns / slash commands.
  */
 export function parseTranscriptForBackfill(transcriptPath: string): {
   messages: ParsedMessage[];
