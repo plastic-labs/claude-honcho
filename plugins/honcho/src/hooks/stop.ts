@@ -1,5 +1,6 @@
 import { Session, Peer } from "@honcho-ai/sdk";
-import { initHook, loadConfig, getSessionName, getCachedStdin, readStdinText, isLoggingEnabled } from "../config.js";
+import { initHook, loadConfig, getSessionName, getCachedStdin, readStdinText, isLoggingEnabled, type HonchoCLAUDEConfig } from "../config.js";
+import { setTurnState } from "../state.js";
 import { createHonchoClient } from "../honcho-client.js";
 import { existsSync, readFileSync } from "fs";
 import { chunkContent, addMessagesBatched } from "../cache.js";
@@ -67,7 +68,7 @@ function assistantText(entry: TranscriptEntry): string {
   return "";
 }
 
-type TurnBlock = { text: string; timestamp?: string };
+export type TurnBlock = { text: string; timestamp?: string };
 
 /** Assistant text blocks of the just-completed segment: everything since the last
  *  real user prompt, slash command, or wakeup boundary. Wakeup firings would otherwise re-collect
@@ -123,6 +124,36 @@ function readTranscriptTurnBlocks(transcriptPath: string): TurnBlock[] {
   return blocks;
 }
 
+/** Save one turn's assistant blocks as the AI peer: the last is the response, earlier
+ *  ones intermediate. Throws if the upload fails. */
+export async function uploadTurn(config: HonchoCLAUDEConfig, sessionName: string, turnMessages: TurnBlock[], hook: string): Promise<void> {
+  const honcho = await createHonchoClient(config);
+
+  // Local peer handle, no get-or-create hop (see postUserMessage in user-prompt.ts).
+  const noEnsure = () => Promise.resolve();
+  const aiPeer = new Peer(config.aiPeer, honcho.workspaceId, honcho.http, undefined, undefined, noEnsure);
+
+  const fallbackTs = new Date().toISOString();
+  const lastIdx = turnMessages.length - 1;
+  const messages = turnMessages.flatMap((block, i) =>
+    chunkContent(block.text).map((chunk) =>
+      aiPeer.message(chunk, {
+        createdAt: block.timestamp || fallbackTs,
+        metadata: {
+          type: i === lastIdx ? "assistant_response" : "assistant_intermediate",
+        },
+      })
+    )
+  );
+  logApiCall("session.addMessages", "POST", `${turnMessages.length} assistant msg(s), ${messages.length} chunk(s), direct`);
+
+  const session = new Session(sessionName, honcho.workspaceId, honcho.http, undefined, undefined, noEnsure);
+  await addMessagesBatched(session, messages, (e) => {
+    logHook(hook, `Direct upload failed, retrying via get-or-create: ${e}`);
+    return honcho.session(sessionName);
+  });
+}
+
 export async function handleStop(): Promise<void> {
   const config = loadConfig();
   if (!config) {
@@ -164,34 +195,11 @@ export async function handleStop(): Promise<void> {
 
   logHook("stop", `Capturing ${turnMessages.length} assistant message(s) this turn`);
 
+  const reply = turnMessages[turnMessages.length - 1].text;
+  if (hookInput.session_id) setTurnState(hookInput.session_id, reply, "pending");
   try {
-    const honcho = await createHonchoClient(config);
-
-    // Local peer handle, no get-or-create hop (see postUserMessage in user-prompt.ts).
-    const noEnsure = () => Promise.resolve();
-    const aiPeer = new Peer(config.aiPeer, honcho.workspaceId, honcho.http, undefined, undefined, noEnsure);
-
-    // Last block is the turn's response; earlier ones are intermediate reasoning.
-    const fallbackTs = new Date().toISOString();
-    const lastIdx = turnMessages.length - 1;
-    const messages = turnMessages.flatMap((block, i) =>
-      chunkContent(block.text).map((chunk) =>
-        aiPeer.message(chunk, {
-          createdAt: block.timestamp || fallbackTs,
-          metadata: {
-            type: i === lastIdx ? "assistant_response" : "assistant_intermediate",
-          },
-        })
-      )
-    );
-    logApiCall("session.addMessages", "POST", `${turnMessages.length} assistant msg(s), ${messages.length} chunk(s), direct`);
-
-    const session = new Session(sessionName, honcho.workspaceId, honcho.http, undefined, undefined, noEnsure);
-    await addMessagesBatched(session, messages, (e) => {
-      logHook("stop", `Direct upload failed, retrying via get-or-create: ${e}`);
-      return honcho.session(sessionName);
-    });
-
+    await uploadTurn(config, sessionName, turnMessages, "stop");
+    if (hookInput.session_id) setTurnState(hookInput.session_id, reply, "saved");
     logHook("stop", `Saved ${turnMessages.length} assistant message(s)`);
   } catch (error) {
     logHook("stop", `Upload failed: ${error}`, { error: String(error) });

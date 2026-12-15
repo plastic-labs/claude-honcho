@@ -88,6 +88,7 @@ export const MOCK_WAKEUP_PREFIX = "The background command printed:";
 export const MOCK_RECALL_REPLY = "I remember a few things about your setup.";
 
 const CONVERSATION_STEPS = ["turn1/0", "turn2/0", "turn2/1", "turn2/2", "wakeup/0", "wakeup/1"];
+const ONE_SHOT_STEPS = ["turn1/0"];
 const RECALL_STEPS = ["recall/0"];
 
 type Msg = { role: string; content: string | Array<Record<string, any>> };
@@ -299,6 +300,47 @@ async function converse(
   return { replies, sessionId: String(init?.session_id ?? ""), events: log.events, artifacts: [streamFile, stderrFile] };
 }
 
+/** One plain `claude -p "<prompt>"` with nothing on stdin, the way scripts and CI
+ *  run it: Claude Code exits right after the reply and cancels async hooks that
+ *  are still running, so nothing here waits for them. */
+async function converseOnce(
+  ctx: RunContext,
+  turn: Turn,
+  label: string,
+  env: Record<string, string>,
+  cwd: string,
+): Promise<Conversation> {
+  const streamFile = join(ctx.runDir, `claude-${label}-stream.jsonl`);
+  const stderrFile = join(ctx.runDir, `claude-${label}-stderr.txt`);
+  const proc = Bun.spawn(
+    [
+      "claude", "-p", turn.prompt,
+      "--output-format", "stream-json",
+      "--verbose",
+      "--include-hook-events",
+      "--model", ctx.model === "mock" ? MOCK_MODEL : MODEL,
+      "--plugin-dir", STAGE,
+      "--permission-mode", "bypassPermissions",
+    ],
+    { cwd, env, stdin: "ignore", stdout: "pipe", stderr: Bun.file(stderrFile) },
+  );
+  ctx.onCleanup(() => proc.kill());
+  ctx.log(`${label}: one-shot prompt`);
+  const log = new EventLog(proc.stdout, streamFile);
+  const exited = await Promise.race([proc.exited.then(() => true), sleep(TURN_TIMEOUT_MS).then(() => false)]);
+  if (!exited) {
+    proc.kill();
+    throw new Error(`claude-code: one-shot run did not exit (see ${streamFile})`);
+  }
+  await log.done;
+  const result = log.events.find(isResult);
+  if (!result || result.is_error || result.subtype !== "success") {
+    throw new Error(`claude-code: one-shot turn failed: ${JSON.stringify(result ?? null).slice(0, 500)}`);
+  }
+  const init = log.events.find((e) => e.type === "system" && e.subtype === "init");
+  return { replies: [String(result.result ?? "")], sessionId: String(init?.session_id ?? ""), events: log.events, artifacts: [streamFile, stderrFile] };
+}
+
 /** User-role text entries in Claude Code's transcript, tool results excluded. */
 function transcriptUserTexts(configDir: string, sessionId: string): { texts: string[]; file?: string } {
   const projects = join(configDir, "projects");
@@ -321,9 +363,13 @@ function transcriptUserTexts(configDir: string, sessionId: string): { texts: str
   return { texts, file };
 }
 
-function variant(name: string): HarnessVariant {
+/** `oneShot`: the conversation is a single plain `claude -p "<prompt>"` (turn 1
+ *  only), so its final reply must land without Claude Code waiting for the
+ *  async Stop hook. */
+function variant(name: string, { oneShot = false } = {}): HarnessVariant {
   return {
     name,
+    turns: oneShot ? (all) => all.slice(0, 1) : undefined,
     async run(ctx) {
       const home = join(ctx.runDir, "home");
       const cwd = join(ctx.runDir, "project");
@@ -375,7 +421,7 @@ function variant(name: string): HarnessVariant {
       // Each harness session gets the credential links only while it runs.
       // They are removed when it exits (or by cleanup on a signal), so nothing
       // that later cleans up or archives the run dir can reach the store.
-      const session = async (turns: Turn[], label: string): Promise<Conversation> => {
+      const session = async (turns: Turn[], label: string, once = false): Promise<Conversation> => {
         const links: string[] = [];
         const unlink = () => {
           while (links.length) {
@@ -395,22 +441,25 @@ function variant(name: string): HarnessVariant {
               links.push(join(home, link));
             }
           }
-          return await converse(ctx, turns, label, env, cwd);
+          return once ? await converseOnce(ctx, turns[0], label, env, cwd) : await converse(ctx, turns, label, env, cwd);
         } finally {
           unlink();
         }
       };
 
       const mockFrom = mock?.requests.length ?? 0;
-      const conversation = await session(ctx.turns, "main");
+      const conversation = await session(ctx.turns, "main", oneShot);
       const artifacts = [...conversation.artifacts, ...(mock ? [mockLog] : [])];
       let attestation: MockAttestation | undefined;
       if (mock) {
-        attestation = attest(mock, mockFrom, CONVERSATION_STEPS, ctx.log);
+        attestation = attest(mock, mockFrom, oneShot ? ONE_SHOT_STEPS : CONVERSATION_STEPS, ctx.log);
         // The scripted texts must also be what came back; anything else means
         // some other model answered.
         const r = conversation.replies;
-        if (!(r.length === 3 && r[0] === MOCK_REPLY_1 && r[1] === MOCK_REPLY_2 && r[2].startsWith(MOCK_WAKEUP_PREFIX))) {
+        const scripted = oneShot
+          ? r.length === 1 && r[0] === MOCK_REPLY_1
+          : r.length === 3 && r[0] === MOCK_REPLY_1 && r[1] === MOCK_REPLY_2 && r[2].startsWith(MOCK_WAKEUP_PREFIX);
+        if (!scripted) {
           attestation = { ...attestation, servedCalls: 0 };
           ctx.log(`claude-code: replies are not the scripted ones: ${JSON.stringify(r)}`);
         }
@@ -484,5 +533,5 @@ export const claudeCode: HarnessAdapter = {
       throw new Error("no Anthropic credentials: set ANTHROPIC_API_KEY or log in with `claude`");
     }
   },
-  variants: [variant("default")],
+  variants: [variant("default"), variant("oneshot", { oneShot: true })],
 };

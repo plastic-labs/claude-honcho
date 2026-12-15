@@ -105,6 +105,8 @@ export interface VariantRun {
 export interface HarnessVariant {
   /** Short label, used in workspace ids and output. */
   name: string;
+  /** The scripted turns this variant sends, when not all of them. */
+  turns?: (all: Turn[]) => Turn[];
   /** Write config and run the scripted conversation to completion, including
    *  any asynchronous uploads the harness performs after a turn ends. */
   run(ctx: RunContext): Promise<VariantRun>;

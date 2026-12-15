@@ -116,7 +116,7 @@ try {
     let ok = false;
     const artifacts: string[] = [];
     try {
-      const ctx = { baseUrl: SANDBOX_URL, workspace, runId, runDir, turns, model, log, onCleanup: (fn: () => void) => cleanups.push(fn) };
+      const ctx = { baseUrl: SANDBOX_URL, workspace, runId, runDir, turns: variant.turns?.(turns) ?? turns, model, log, onCleanup: (fn: () => void) => cleanups.push(fn) };
       const { expect, result, recall } = await variant.run(ctx);
       artifacts.push(...result.artifacts);
       const roundTrip = await assertRoundTrip(ctx, expect, result);

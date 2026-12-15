@@ -116,8 +116,10 @@ Each variant then checks (`assert.ts`):
     plugin's hooks emitted. For Claude Code, the probe arrives through the plugin's
     `SessionStart` context injection.
 
-The `claude-code` adapter runs one variant, `default`: the user's self-collection is the memory,
-and the AI must not build its own view of the user.
+The `claude-code` adapter runs two variants with the same expectations: the user's
+self-collection is the memory, and the AI must not build its own view of the user. `default`
+runs the whole scenario in one stream-json session; `oneshot` runs turn 1 alone as a plain
+`claude -p` (see below), so its checks skip the background-command ones.
 
 What it deliberately does not assert, because the sandbox runs Honcho's mock provider: the text
 or level of derived conclusions (they are synthetic placeholders, always `explicit`), and
@@ -126,12 +128,17 @@ See the sandbox README.
 
 ### Waiting for asynchronous uploads
 
-The plugin uploads from `async` hooks. `claude -p` cancels async hooks that are still running when
-it exits, which can drop a session's final assistant message. This is a known limitation of
-running the plugin headless. The adapter keeps one `--input-format stream-json` session open and
-waits until every started hook has reported back, with no new hook started for 1.5 seconds,
-before it sends the next turn or closes stdin (`--include-hook-events`). The driver also polls
-Honcho until the expected messages land.
+The plugin uploads from `async` hooks. A plain one-shot `claude -p "<prompt>"` exits right
+after the reply and cancels async hooks that are still running, so the Stop hook's upload of
+the final reply never finishes; the plugin's `SessionEnd` hook, which Claude Code runs
+synchronously at exit, saves that reply instead. The `oneshot` variant checks exactly this: it
+sends turn 1 as one `claude -p` with nothing on stdin and does not wait for hooks, then asserts
+the reply landed once.
+
+The `default` variant keeps one `--input-format stream-json` session open and waits until every
+started hook has reported back, with no new hook started for 1.5 seconds, before it sends the
+next turn or closes stdin (`--include-hook-events`). The driver also polls Honcho until the
+expected messages land.
 
 ## Layout
 

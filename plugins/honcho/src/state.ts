@@ -6,7 +6,8 @@
 
 import { homedir } from "os";
 import { join } from "path";
-import { writeFileSync, unlinkSync } from "fs";
+import { createHash } from "crypto";
+import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from "fs";
 
 const DIR = join(homedir(), ".honcho");
 
@@ -15,6 +16,9 @@ function sessionFile(sessionId: string): string {
 }
 function noticeFile(sessionId: string): string {
   return join(DIR, `notice-${sessionId}.json`);
+}
+function turnFile(sessionId: string): string {
+  return join(DIR, `turn-${sessionId}.json`);
 }
 
 /** Set by the mod (hooks/register.tsx). */
@@ -42,10 +46,37 @@ export function setSessionLink(url: string | null, name: string | undefined, ses
   }
 }
 
+// The last assistant reply the Stop hook began and finished saving, so SessionEnd
+// can tell whether a print-mode exit cancelled it (see session-end.ts).
+export type TurnState = "pending" | "saved";
+
+function replyHash(text: string): string {
+  return createHash("sha256").update(text.trim()).digest("hex");
+}
+
+export function setTurnState(sessionId: string, reply: string, state: TurnState): void {
+  try {
+    mkdirSync(DIR, { recursive: true });
+    writeFileSync(turnFile(sessionId), JSON.stringify({ hash: replyHash(reply), state }));
+  } catch {
+    // best-effort; SessionEnd then checks Honcho itself
+  }
+}
+
+/** What the Stop hook recorded for `reply`, or undefined if it never got to it. */
+export function getTurnState(sessionId: string, reply: string): TurnState | undefined {
+  try {
+    const saved = JSON.parse(readFileSync(turnFile(sessionId), "utf-8")) as { hash?: string; state?: TurnState };
+    return saved.hash === replyHash(reply) ? saved.state : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // Clean up this window's files when its session ends, so they don't accumulate.
 export function clearSessionFiles(sessionId?: string): void {
   if (!sessionId) return;
-  for (const f of [sessionFile(sessionId), noticeFile(sessionId)]) {
+  for (const f of [sessionFile(sessionId), noticeFile(sessionId), turnFile(sessionId)]) {
     try { unlinkSync(f); } catch { /* already gone */ }
   }
 }

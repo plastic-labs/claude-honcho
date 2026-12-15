@@ -112,18 +112,21 @@ export async function assertRoundTrip(opts: AssertOptions, expect: Expectation, 
   checkMockAttestation(check, opts.model, "conversation", run.mock);
 
   // The harness itself must have injected a task notification, or the
-  // negative assertions below would pass vacuously.
+  // negative assertions below would pass vacuously. A variant without the
+  // background turn (one-shot) has none to inject.
   const injected = run.transcriptUserTexts.filter((t) => !prompts.includes(t));
-  check(
-    "harness injected a <task-notification> into the conversation",
-    injected.some((t) => t.includes("<task-notification>")),
-    `transcript user entries: ${JSON.stringify(run.transcriptUserTexts)}`,
-  );
-  check(
-    "the model saw the background command's output",
-    run.assistantReplies.some((r) => r.includes(BACKGROUND_MARKER)),
-    `no assistant reply mentions ${BACKGROUND_MARKER}: ${JSON.stringify(run.assistantReplies)}`,
-  );
+  if (turns.some((t) => t.expectsWakeup)) {
+    check(
+      "harness injected a <task-notification> into the conversation",
+      injected.some((t) => t.includes("<task-notification>")),
+      `transcript user entries: ${JSON.stringify(run.transcriptUserTexts)}`,
+    );
+    check(
+      "the model saw the background command's output",
+      run.assistantReplies.some((r) => r.includes(BACKGROUND_MARKER)),
+      `no assistant reply mentions ${BACKGROUND_MARKER}: ${JSON.stringify(run.assistantReplies)}`,
+    );
+  }
 
   log("waiting for uploads to land");
   await waitForUploads(honcho, expect, turns, run);
