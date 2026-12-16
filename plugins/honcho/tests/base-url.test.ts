@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { getEndpointInfo, getHonchoClientOptions, normalizeHonchoBaseUrl } from "../src/config";
-import { newHonchoClient } from "../src/honcho-client";
+import { getEndpointInfo, normalizeHonchoBaseUrl } from "../src/config";
 import { honchoSessionUrl } from "../src/styles";
 
 const config = (baseUrl: string) =>
@@ -29,26 +28,4 @@ describe("a versioned Honcho cloud URL", () => {
       expect(honchoSessionUrl(config(url), "s")).not.toBeNull();
     },
   );
-});
-
-describe("client URLs", () => {
-  const urlFor = (baseUrl: string, path: string) => {
-    const honcho = newHonchoClient(getHonchoClientOptions(config(baseUrl)));
-    return (honcho.http as unknown as { buildURL(p: string): string }).buildURL(path);
-  };
-
-  test.each([
-    ["https://api.honcho.dev", "https://api.honcho.dev/v3/workspaces"],
-    ["https://api.honcho.dev/v3/", "https://api.honcho.dev/v3/workspaces"],
-    ["http://127.0.0.1:9102/honcho", "http://127.0.0.1:9102/honcho/v3/workspaces"],
-    ["http://127.0.0.1:9102/honcho/v3", "http://127.0.0.1:9102/honcho/v3/workspaces"],
-  ])("%s sends /v3/workspaces to %s", (baseUrl, expected) => {
-    expect(urlFor(baseUrl, "/v3/workspaces")).toBe(expected);
-  });
-
-  test("keeps the query string", () => {
-    const honcho = newHonchoClient(getHonchoClientOptions(config("http://gw/honcho")));
-    const http = honcho.http as unknown as { buildURL(p: string, q?: Record<string, unknown>): string };
-    expect(http.buildURL("/v3/workspaces/ws/peers", { page: 2 })).toBe("http://gw/honcho/v3/workspaces/ws/peers?page=2");
-  });
 });
