@@ -17,11 +17,26 @@ import {
   DEFAULT_BASE_URL,
   type Credential,
   type Env,
+  type LegacyReader,
 } from "@honcho-ai/harness-plugin-core";
 import { getContextCwd, getLocalContext, isTrackedByGit, setLocalConfigContext, sharedSessionName, type LocalContext } from "./local-config.js";
 
-/** How 0.3.4 and earlier read the file; an unmigrated block is read and migrated through it. */
-const LEGACY = claudeHonchoReader;
+/**
+ * How 0.3.4 and earlier read the file; an unmigrated block is read and migrated
+ * through it. A setting already in the block is kept where that reader has none:
+ * a block someone wrote by hand in the current shape (`baseUrl`, `peerName`) but
+ * without `schemaVersion` would otherwise lose it on the first start.
+ */
+const LEGACY: LegacyReader = (file, host) => {
+  const old = claudeHonchoReader(file, host);
+  const block = file.hosts?.[host];
+  if (!block || typeof block !== "object") return old;
+  const kept = { ...old };
+  for (const key of ["apiKey", "peerName", "workspace", "aiPeer", "baseUrl"] as const) {
+    if (kept[key] === undefined && typeof block[key] === "string" && block[key]) kept[key] = block[key];
+  }
+  return kept;
+};
 
 export function sanitizeForSessionName(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9-_]/g, "-");
@@ -124,6 +139,8 @@ export interface HonchoCLAUDEConfig {
   aiPeer: string;
   /** Honcho API origin (Honcho cloud unless the host block sets baseUrl) */
   baseUrl: string;
+  /** Set when a name Honcho would reject is configured: the line to show the user. */
+  invalid?: string;
   /** Link to a session in a self-hosted dashboard, set only off Honcho cloud (see dashboardLink). */
   dashboardUrl?: string;
   /** Set when a repo-local .honcho/config.json overlaid this config (see local-config.ts). */
@@ -132,6 +149,30 @@ export interface HonchoCLAUDEConfig {
     /** The credential is the repo-local file's apiKey (never refreshed or written back). */
     credential: boolean;
   };
+}
+
+/** What Honcho accepts as a workspace or peer id. */
+const NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+/** Why `value` can't be used as `field` (workspace, peerName, aiPeer), or undefined if it can. */
+export function invalidName(field: string, value: string): string | undefined {
+  if (NAME_PATTERN.test(value)) return undefined;
+  return `${field} "${value}" is invalid: use only letters, numbers, _ and -`;
+}
+
+/**
+ * One line for the user when the config names a workspace or peer Honcho rejects.
+ * `file` is where the setting is fixed: a repo-local config names its own path.
+ */
+export function configProblem(
+  config: Pick<HonchoCLAUDEConfig, "workspace" | "peerName" | "aiPeer">,
+  file = "~/.honcho/config.json",
+): string | undefined {
+  const problems = (["workspace", "peerName", "aiPeer"] as const)
+    .map((field) => invalidName(field, config[field]))
+    .filter(Boolean);
+  if (!problems.length) return undefined;
+  return `[honcho] ${problems.join("; ")}. Memory is off until it is fixed in ${file}.`;
 }
 
 export function getConfigPath(): string {
@@ -146,28 +187,30 @@ export function configExists(): boolean {
   return existsSync(configPath());
 }
 
+/** The version in the nearest `.claude-plugin/plugin.json` at or above `dir`, else "unknown". */
+export function findPluginVersion(dir: string): string {
+  for (let d = dir; ; d = dirname(d)) {
+    try {
+      const version = (JSON.parse(readFileSync(join(d, ".claude-plugin", "plugin.json"), "utf-8")) as { version?: unknown }).version;
+      if (typeof version === "string" && version) return version;
+    } catch {
+      // Not here; try the parent
+    }
+    if (dirname(d) === d) return "unknown";
+  }
+}
+
 /**
  * The plugin's own version, read from plugin.json — the same source the
  * version-check script uses. Returns "unknown" when the manifest can't be
  * located, so callers never advertise a stale hardcoded number.
  */
 export function getPluginVersion(): string {
-  // CLAUDE_PLUGIN_ROOT when the host sets it; otherwise one hop up from this
-  // module, which holds in both layouts (src/ in dev, the dist/ chunk bundled).
+  // CLAUDE_PLUGIN_ROOT when the host sets it; otherwise the nearest manifest above
+  // this module, which sits at a different depth in each bundle (dist/, dist/skills/).
   const root = process.env.CLAUDE_PLUGIN_ROOT;
-  const candidates = [
-    ...(root ? [join(root, ".claude-plugin", "plugin.json")] : []),
-    fileURLToPath(new URL("../.claude-plugin/plugin.json", import.meta.url)),
-  ];
-  for (const manifest of candidates) {
-    try {
-      const version = (JSON.parse(readFileSync(manifest, "utf-8")) as { version?: unknown }).version;
-      if (typeof version === "string" && version) return version;
-    } catch {
-      // Try the next candidate
-    }
-  }
-  return "unknown";
+  const fromRoot = root ? findPluginVersion(root) : "unknown";
+  return fromRoot !== "unknown" ? fromRoot : findPluginVersion(dirname(fileURLToPath(import.meta.url)));
 }
 
 /** `HONCHO_ENDPOINT` from 0.3.4 and earlier as a base URL: `local` is a local Honcho, a URL is used as is. */
@@ -209,13 +252,23 @@ function honchoEnv(host: HonchoHost): Env {
   return { ...process.env, ...Object.fromEntries(legacy.map(([k, [, value]]) => [k, value])) };
 }
 
+/**
+ * The Honcho base URL without trailing slashes or a trailing `/v3`: the SDK adds
+ * the version segment to every path, so `https://api.honcho.dev/v3/` is Honcho cloud.
+ * A path prefix (a server behind a reverse proxy at `/honcho`) is kept.
+ */
+export function normalizeHonchoBaseUrl(url: string): string {
+  return url.replace(/\/+$/, "").replace(/\/v3$/, "").replace(/\/+$/, "");
+}
+
 function resolveHost(host: HonchoHost) {
-  return resolveConfig(readConfigFile(), {
+  const cfg = resolveConfig(readConfigFile(), {
     host,
     env: honchoEnv(host),
     defaults: { workspace: DEFAULT_WORKSPACE[host], aiPeer: DEFAULT_AI_PEER[host] },
     legacy: LEGACY,
   });
+  return { ...cfg, baseUrl: normalizeHonchoBaseUrl(cfg.baseUrl) };
 }
 
 /**
@@ -253,7 +306,7 @@ export function loadGlobalConfig(host: HonchoHost = getDetectedHost()): HonchoCL
   const cred = pickCredential(readConfigFile(), { host, baseUrl: cfg.baseUrl, env: honchoEnv(host), legacy: LEGACY });
   if (!cred) return null;
   const { token, ...authState } = cred;
-  return {
+  const config: HonchoCLAUDEConfig = {
     apiKey: token,
     auth: { ...authState, host },
     peerName: cfg.peerName,
@@ -262,6 +315,8 @@ export function loadGlobalConfig(host: HonchoHost = getDetectedHost()): HonchoCL
     baseUrl: cfg.baseUrl,
     ...dashboardLink(host, cfg.baseUrl, null),
   };
+  const invalid = configProblem(config);
+  return invalid ? { ...config, invalid } : config;
 }
 
 /**
@@ -410,9 +465,9 @@ export function getAuthNotice(config: HonchoCLAUDEConfig): string | undefined {
   return undefined;
 }
 
-/** Get the base URL for a resolved runtime config. */
+/** The SDK's baseURL: the server's base URL as configured; the SDK adds `/v3`. */
 export function getHonchoBaseUrl(config: HonchoCLAUDEConfig): string {
-  return `${config.baseUrl}/v3`;
+  return normalizeHonchoBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL);
 }
 
 /** Client identity headers (`X-Honcho-Host`, `X-Honcho-Plugin`) for telemetry attribution. */
@@ -437,11 +492,11 @@ export function getHonchoClientOptions(config: HonchoCLAUDEConfig): HonchoClient
 
 /** Whether the config targets Honcho cloud, the API app.honcho.dev shows. */
 export function isProductionEndpoint(config: HonchoCLAUDEConfig): boolean {
-  return config.baseUrl === DEFAULT_BASE_URL;
+  return normalizeHonchoBaseUrl(config.baseUrl) === DEFAULT_BASE_URL;
 }
 
 export function getEndpointInfo(config: HonchoCLAUDEConfig): { type: string; url: string } {
-  return { type: isProductionEndpoint(config) ? "production" : "custom", url: config.baseUrl };
+  return { type: isProductionEndpoint(config) ? "production" : "custom", url: normalizeHonchoBaseUrl(config.baseUrl) };
 }
 
 // ============================================
@@ -559,13 +614,19 @@ function loadLocalConfig(host: HonchoHost, local: LocalContext): HonchoCLAUDECon
   if (!cred) return null;
   if (!ownKey && !globalCredentialFits(cred, host, settings.baseUrl)) return null;
   const { token, ...authState } = cred;
-  return {
+  const config: HonchoCLAUDEConfig = {
     apiKey: token,
     auth: { ...authState, host },
     ...settings,
     ...dashboardLink(host, settings.baseUrl, local),
     localConfig: { path: local.path, credential: !!ownKey },
   };
+  // A name the repo-local file set is fixed there; one from the global file, there.
+  const fromLocal = (["workspace", "peerName", "aiPeer"] as const).some(
+    (key) => local.settings[key] !== undefined && settings[key] === local.settings[key] && invalidName(key, settings[key]),
+  );
+  const invalid = configProblem(config, fromLocal ? local.path : undefined);
+  return invalid ? { ...config, invalid } : config;
 }
 
 /**

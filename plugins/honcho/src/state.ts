@@ -6,7 +6,8 @@
 
 import { homedir } from "os";
 import { join } from "path";
-import { writeFileSync, unlinkSync } from "fs";
+import { createHash } from "crypto";
+import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from "fs";
 
 const DIR = join(homedir(), ".honcho");
 
@@ -15,6 +16,9 @@ function sessionFile(sessionId: string): string {
 }
 function noticeFile(sessionId: string): string {
   return join(DIR, `notice-${sessionId}.json`);
+}
+function turnFile(sessionId: string): string {
+  return join(DIR, `turn-${sessionId}.json`);
 }
 
 /** Set by the mod (hooks/register.tsx). */
@@ -42,10 +46,74 @@ export function setSessionLink(url: string | null, name: string | undefined, ses
   }
 }
 
+// What this window's upload hooks began and finished saving, so SessionEnd can
+// tell what a print-mode exit cancelled (see session-end.ts). `startedAt` is
+// when this process's session start ran: only turns after it are this run's.
+export type TurnState = "pending" | "saved";
+export type TurnPart = "prompt" | "reply";
+
+interface TurnFile {
+  startedAt?: string;
+  prompt?: { hash: string; state: TurnState };
+  reply?: { hash: string; state: TurnState };
+  /** The last prompt Stop labeled as an agent's (see labelUntypedPrompt in stop.ts). */
+  labeled?: string;
+}
+
+function textHash(text: string): string {
+  return createHash("sha256").update(text.trim()).digest("hex");
+}
+
+function readTurnFile(sessionId: string): TurnFile {
+  try {
+    return JSON.parse(readFileSync(turnFile(sessionId), "utf-8")) as TurnFile;
+  } catch {
+    return {};
+  }
+}
+
+function writeTurnFile(sessionId: string, data: TurnFile): void {
+  try {
+    mkdirSync(DIR, { recursive: true });
+    writeFileSync(turnFile(sessionId), JSON.stringify(data));
+  } catch {
+    // best-effort; SessionEnd then checks Honcho itself
+  }
+}
+
+/** Record that a session start ran in this process (a compaction keeps the earlier one). */
+export function markSessionStarted(sessionId: string, keepExisting = false): void {
+  const data = readTurnFile(sessionId);
+  if (keepExisting && data.startedAt) return;
+  writeTurnFile(sessionId, { ...data, startedAt: new Date().toISOString() });
+}
+
+export function getSessionStartedAt(sessionId: string): string | undefined {
+  return readTurnFile(sessionId).startedAt;
+}
+
+export function setTurnState(sessionId: string, part: TurnPart, text: string, state: TurnState): void {
+  writeTurnFile(sessionId, { ...readTurnFile(sessionId), [part]: { hash: textHash(text), state } });
+}
+
+/** What the hook recorded for `text`, or undefined if it never got to it. */
+export function getTurnState(sessionId: string, part: TurnPart, text: string): TurnState | undefined {
+  const saved = readTurnFile(sessionId)[part];
+  return saved?.hash === textHash(text) ? saved.state : undefined;
+}
+
+export function markPromptLabeled(sessionId: string, text: string): void {
+  writeTurnFile(sessionId, { ...readTurnFile(sessionId), labeled: textHash(text) });
+}
+
+export function isPromptLabeled(sessionId: string, text: string): boolean {
+  return readTurnFile(sessionId).labeled === textHash(text);
+}
+
 // Clean up this window's files when its session ends, so they don't accumulate.
 export function clearSessionFiles(sessionId?: string): void {
   if (!sessionId) return;
-  for (const f of [sessionFile(sessionId), noticeFile(sessionId)]) {
+  for (const f of [sessionFile(sessionId), noticeFile(sessionId), turnFile(sessionId)]) {
     try { unlinkSync(f); } catch { /* already gone */ }
   }
 }

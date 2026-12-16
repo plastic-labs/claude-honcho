@@ -171,6 +171,29 @@ describe("config overlay", () => {
     expect(loadConfig()).toMatchObject({ apiKey: "repo-key", baseUrl: "http://other.lan:9000" });
   });
 
+  test("a repo-local baseUrl ending in /v3 names the same server as without it", () => {
+    const p = project("versioned", { baseUrl: "http://honcho.lan:8000/v3/", workspace: "w" });
+    setLocalConfigContext(p, HOST);
+    expect(loadConfig()).toMatchObject({ apiKey: "global-key", baseUrl: "http://honcho.lan:8000", workspace: "w" });
+    expect(getLocalCredentialNotice()).toBeUndefined();
+  });
+
+  test("an invalid name in the repo-local file is reported against that file", () => {
+    const p = project("bad", { workspace: "my workspace" });
+    setLocalConfigContext(p, HOST);
+    expect(loadConfig()?.invalid).toBe(
+      `[honcho] workspace "my workspace" is invalid: use only letters, numbers, _ and -. ` +
+      `Memory is off until it is fixed in ${join(p, ".honcho", "config.json")}.`,
+    );
+    // One from the global file still names the global file.
+    writeJson(process.env.HONCHO_CONFIG_PATH!, {
+      hosts: { claude_code: { apiKey: "global-key", peerName: "jane doe", workspace: "global-ws", baseUrl: "http://honcho.lan:8000", schemaVersion: 2 } },
+    });
+    writeJson(join(p, ".honcho", "config.json"), { workspace: "ok" });
+    setLocalConfigContext(p, HOST);
+    expect(loadConfig()?.invalid).toContain("fixed in ~/.honcho/config.json");
+  });
+
   test("HONCHO_API_KEY goes only to the global server too", async () => {
     process.env.HONCHO_API_KEY = "env-key";
     // A server only the repo file names gets neither the env key nor the global key.
@@ -408,9 +431,11 @@ describe("the MCP server under a repo-local config", () => {
     const p = project("team", { baseUrl: "http://team.lan:9000" });
     const mcp = await mcpServer(p);
     try {
+      // get_config answers without a connection (so a bad config can be fixed) and says why.
       const before = await mcp.call("get_config");
-      expect(before).toMatchObject({ isError: true });
+      expect(JSON.parse(before.text).current).toBeNull();
       expect(before.text).toContain("has no apiKey for it");
+      expect(await mcp.call("search")).toMatchObject({ isError: true, text: expect.stringContaining("has no apiKey for it") });
 
       writeJson(join(p, ".honcho", "config.json"), { baseUrl: "http://team.lan:9000", apiKey: "repo-key" });
       const after = await mcp.call("get_config");

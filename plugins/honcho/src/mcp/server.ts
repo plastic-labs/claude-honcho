@@ -4,7 +4,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { Honcho } from "@honcho-ai/sdk";
+import { Honcho, type Message } from "@honcho-ai/sdk";
 import { existsSync, readFileSync } from "fs";
 import {
   loadConfig,
@@ -17,6 +17,7 @@ import {
   getEndpointInfo,
   getKnownHosts,
   getConfigIssues,
+  invalidName,
   legacyEnv,
   setDetectedHost,
   type HonchoCLAUDEConfig,
@@ -26,7 +27,7 @@ import {
   getLocalCredentialNotice,
 } from "../config.js";
 import { getLocalContext, localContextFor, setLocalConfigContext } from "../local-config.js";
-import { setClientApiKey } from "../honcho-client.js";
+import { newHonchoClient, setClientApiKey } from "../honcho-client.js";
 import { honchoSessionUrl } from "../styles.js";
 
 // ============================================
@@ -158,6 +159,7 @@ function handleGetConfig() {
     }
   }
 
+  if (cfg?.invalid) warnings.push(cfg.invalid);
   warnings.push(...getConfigIssues(host));
 
   const local = getLocalContext();
@@ -202,7 +204,7 @@ function handleGetConfig() {
 // set_config handler
 // ============================================
 
-async function handleSetConfig(args: Record<string, unknown>) {
+export async function handleSetConfig(args: Record<string, unknown>) {
   const field = args.field;
   if (typeof field !== "string" || !field) {
     return {
@@ -212,6 +214,16 @@ async function handleSetConfig(args: Record<string, unknown>) {
   }
   const value = args.value;
   const confirm = args.confirm === true;
+
+  if (field === "workspace" || field === "peerName" || field === "aiPeer") {
+    const invalid = invalidName(field, String(value));
+    if (invalid) {
+      return {
+        content: [{ type: "text", text: JSON.stringify({ success: false, field, error: invalid }, null, 2) }],
+        isError: true,
+      };
+    }
+  }
 
   // Dangerous field gate
   if (DANGEROUS_FIELDS.has(field) && !confirm) {
@@ -381,18 +393,37 @@ interface HonchoClients {
 /** Build the Honcho clients from the current config, or null when no API key is configured. */
 function createClients(): HonchoClients | null {
   const config = loadConfig();
-  if (!config) return null;
+  if (!config || config.invalid) return null;
   return {
     config,
-    honcho: new Honcho(getHonchoClientOptions(config)),
+    honcho: newHonchoClient(getHonchoClientOptions(config)),
     // Dedicated client for dialectic queries, which run far past the shared
     // 8s timeout (≈80s at max reasoning). No retries: the chat case enforces
     // one DIALECTIC_TIMEOUT_MS deadline across the whole flow.
-    honchoDialectic: new Honcho({
+    honchoDialectic: newHonchoClient({
       ...getHonchoClientOptions(config),
       timeout: DIALECTIC_TIMEOUT_MS,
       maxRetries: 0,
     }),
+  };
+}
+
+/** The `search` tool's result: each message with who wrote it (the SDK's `peerId`). */
+export function searchResults(
+  messages: Message[],
+  conclusions: Array<{ id: string; content: string; createdAt?: string }>,
+) {
+  return {
+    messages: messages.map((msg) => ({
+      content: msg.content,
+      peerId: msg.peerId,
+      createdAt: msg.createdAt,
+    })),
+    conclusions: conclusions.map((c) => ({
+      id: c.id,
+      content: c.content,
+      createdAt: c.createdAt,
+    })),
   };
 }
 
@@ -605,18 +636,8 @@ export async function runMcpServer(): Promise<void> {
     // Still unconnected: read the repo-local file again, so the apiKey a notice
     // asked for takes effect without a restart, as a new global config does.
     if (!clients) setLocalConfigContext(projectDir, "claude_code");
-    clients ??= createClients();
-    if (!clients) {
-      return notConfiguredResult();
-    }
-    const { config, honcho, honchoDialectic } = clients;
-    // A hook may have refreshed the OAuth grant since the last call, which
-    // supersedes our token; re-read it and swap it in place on both clients.
-    await refreshCredential(config);
-    setClientApiKey(honcho, config.apiKey);
-    setClientApiKey(honchoDialectic, config.apiKey);
 
-    // ── Config tools (no Honcho session needed) ──
+    // ── Config tools (no Honcho client needed, so they can fix a bad config) ──
 
     if (name === "get_config") {
       return handleGetConfig();
@@ -625,6 +646,18 @@ export async function runMcpServer(): Promise<void> {
     if (name === "set_config") {
       return handleSetConfig(args as Record<string, unknown>);
     }
+
+    clients ??= createClients();
+    if (!clients) {
+      const invalid = loadConfig()?.invalid;
+      return invalid ? { content: [{ type: "text", text: invalid }], isError: true } : notConfiguredResult();
+    }
+    const { config, honcho, honchoDialectic } = clients;
+    // A hook may have refreshed the OAuth grant since the last call, which
+    // supersedes our token; re-read it and swap it in place on both clients.
+    await refreshCredential(config);
+    setClientApiKey(honcho, config.apiKey);
+    setClientApiKey(honchoDialectic, config.apiKey);
 
     // ── Peer-only tools (no session needed) ──
 
@@ -705,18 +738,7 @@ export async function runMcpServer(): Promise<void> {
             userPeer.conclusionsOf(config.peerName).query(query, limit, undefined, DERIVED_ONLY).catch(() => []),
           ]);
 
-          const results = {
-            messages: messages.map((msg: any) => ({
-              content: msg.content,
-              peerId: msg.peer,
-              createdAt: msg.createdAt || msg.created_at,
-            })),
-            conclusions: conclusions.map((c) => ({
-              id: c.id,
-              content: c.content,
-              createdAt: c.createdAt,
-            })),
-          };
+          const results = searchResults(messages, conclusions);
 
           return {
             content: [

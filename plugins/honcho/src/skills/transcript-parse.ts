@@ -7,6 +7,7 @@ import { homedir } from "os";
 import { StringDecoder } from "string_decoder";
 import { join } from "path";
 import { isHarnessInjected, isSlashCommand, stripLeadingReminders } from "../prompt-filters.js";
+import { agentLabels, type AgentLabels } from "../agent-labels.js";
 
 export interface TranscriptEntry {
   type?: string;
@@ -14,6 +15,10 @@ export interface TranscriptEntry {
   timestamp?: string;
   isMeta?: boolean;
   isSidechain?: boolean;
+  /** Claude Code's summary of the chat after a compaction, written in the user slot. */
+  isCompactSummary?: boolean;
+  /** A prompt Claude Code delivered but no one typed (a desktop side session's brief). */
+  textNotTyped?: boolean;
   sessionId?: string;
   cwd?: string;
   message?: {
@@ -30,6 +35,8 @@ export interface ParsedMessage {
   timestamp?: string;
   /** Assistant only: last block of its turn (assistant_response vs assistant_intermediate). */
   isResponse?: boolean;
+  /** User only: an agent wrote it (see agent-labels.ts). */
+  labels?: AgentLabels;
 }
 
 function entryType(entry: TranscriptEntry): string | undefined {
@@ -38,7 +45,7 @@ function entryType(entry: TranscriptEntry): string | undefined {
 
 /** Same prompt classifier as the live hooks; literal XML is still user text. */
 function isRealUserPrompt(entry: TranscriptEntry): boolean {
-  if (entry.isMeta) return false;
+  if (entry.isMeta || entry.isCompactSummary) return false;
   const text = userText(entry);
   return !isHarnessInjected(text) && !isSlashCommand(text);
 }
@@ -68,8 +75,8 @@ function readLines(transcriptPath: string): string[] {
 
 /**
  * Full-conversation parse: user + assistant messages in order, each with its
- * timestamp, plus the Claude Code session id. Skips isMeta / isSidechain
- * / tool-result-only / harness-injected turns / slash commands.
+ * timestamp, plus the Claude Code session id. Skips isMeta / isSidechain /
+ * compaction summaries / tool-result-only / harness-injected turns / slash commands.
  */
 export function parseTranscriptForBackfill(transcriptPath: string): {
   messages: ParsedMessage[];
@@ -95,9 +102,14 @@ export function parseTranscriptForBackfill(transcriptPath: string): {
 
     if (type === "user") {
       if (!isRealUserPrompt(entry)) continue;
-      const content = stripLeadingReminders(userText(entry)).trim();
+      const raw = userText(entry);
+      const content = stripLeadingReminders(raw).trim();
       if (content) {
-        messages.push({ role: "user", content, timestamp: entry.timestamp });
+        // The importer's environment says nothing about who started this chat, so
+        // only the relay and textNotTyped signals apply here.
+        const opening = !messages.some((m) => m.role === "user");
+        const labels = agentLabels(raw, { opening, notTyped: entry.textNotTyped === true });
+        messages.push({ role: "user", content, timestamp: entry.timestamp, ...(labels && { labels }) });
       }
     } else if (type === "assistant") {
       const content = assistantText(entry).trim();
@@ -115,6 +127,11 @@ export function parseTranscriptForBackfill(transcriptPath: string): {
   }
 
   return { messages, sessionId, cwd };
+}
+
+/** Where Claude Code keeps transcripts: `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`. */
+function projectsDir(): string {
+  return join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
 }
 
 /**
@@ -158,10 +175,9 @@ export function transcriptCwd(transcriptPath: string): string | undefined {
   }
 }
 
-const PROJECTS_DIR = join(homedir(), ".claude", "projects");
-
-/** All transcript files under ~/.claude/projects modified within `days`. */
+/** All transcript files under the projects directory modified within `days`. */
 export function findTranscripts(days: number): Array<{ path: string; mtimeMs: number }> {
+  const PROJECTS_DIR = projectsDir();
   if (!existsSync(PROJECTS_DIR)) return [];
   const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
   const out: Array<{ path: string; mtimeMs: number }> = [];

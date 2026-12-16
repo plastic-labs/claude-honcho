@@ -86,7 +86,9 @@ export function readLocalSettings(file: unknown, host: string): LocalSettings {
     workspace: str(pick("workspace")),
     peerName: str(pick("peerName")),
     aiPeer: str(pick("aiPeer")),
-    baseUrl: baseUrl ? normalizeBaseUrl(baseUrl) : undefined,
+    // Without a trailing /v3, as config.ts's normalizeHonchoBaseUrl reads the global
+    // file, so the same server compares equal whichever way either file spells it.
+    baseUrl: baseUrl ? normalizeBaseUrl(baseUrl).replace(/\/v3$/, "") || undefined : undefined,
     apiKey: str(pick("apiKey")),
     dashboardUrl: str(pick("dashboardUrl")),
     sessionName: str(pick("sessionName")),

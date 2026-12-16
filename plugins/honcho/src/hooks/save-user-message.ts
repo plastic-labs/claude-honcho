@@ -5,11 +5,15 @@ import { joinSharedSession } from "../skills/backfill.js";
 import { chunkContent, addMessagesBatched } from "../cache.js";
 import { logHook, logApiCall, setLogContext } from "../log.js";
 import { isHarnessInjected, isSlashCommand, stripLeadingReminders } from "../prompt-filters.js";
+import { setTurnState } from "../state.js";
+import { agentLabels, parentSessionFromEnv, type AgentLabels } from "../agent-labels.js";
+import { isOpeningPrompt } from "./stop.js";
 
 interface HookInput {
   prompt?: string;
   cwd?: string;
   session_id?: string;
+  transcript_path?: string;
   workspace_roots?: string[];
 }
 
@@ -63,8 +67,17 @@ export async function handleSaveUserMessage(): Promise<void> {
     process.exit(0);
   }
 
+  const text = stripLeadingReminders(prompt);
+  const sessionId = hookInput.session_id!;
+  // An agent's prompt (a relay, or a session started by another session's agent)
+  // is saved as before, labeled as the agent's (see agent-labels.ts).
+  const parent = parentSessionFromEnv(sessionId);
+  const labels = agentLabels(prompt, { parent, opening: !!parent && isOpeningPrompt(hookInput.transcript_path, text) });
+  if (labels) logHook("save-user-message", "Saving an agent's prompt, labeled", { ...labels });
+  setTurnState(sessionId, "prompt", text, "pending");
   try {
-    await postUserMessage(config, stripLeadingReminders(prompt), sessionName, getChatSessionName(hookInput.session_id), cwd);
+    await postUserMessage(config, text, sessionName, getChatSessionName(sessionId), cwd, { labels });
+    setTurnState(sessionId, "prompt", text, "saved");
   } catch (e) {
     logHook("save-user-message", `Upload failed: ${e}`);
   }
@@ -75,12 +88,13 @@ export async function handleSaveUserMessage(): Promise<void> {
 // Upload a user prompt. SessionStart already created the session/peers, so we
 // use local handles with a noEnsure stub to skip the get-or-create round-trip,
 // falling back to a real lookup only if the direct POST fails.
-async function postUserMessage(
+export async function postUserMessage(
   config: any,
   prompt: string,
   sessionName: string,
   chatName: string | null,
   cwd: string,
+  { createdAt = new Date().toISOString(), labels }: { createdAt?: string; labels?: AgentLabels } = {},
 ): Promise<void> {
   const honcho = await createHonchoClient(config);
   const noEnsure = () => Promise.resolve();
@@ -88,8 +102,7 @@ async function postUserMessage(
     .catch((e) => logHook("save-user-message", `Could not join the shared session: ${e}`));
 
   const userPeer = new Peer(config.peerName, honcho.workspaceId, honcho.http, undefined, undefined, noEnsure);
-  const createdAt = new Date().toISOString();
-  const messages = chunkContent(prompt).map((chunk) => userPeer.message(chunk, { createdAt }));
+  const messages = chunkContent(prompt).map((chunk) => userPeer.message(chunk, labels ? { createdAt, metadata: { ...labels } } : { createdAt }));
 
   logApiCall("session.addMessages", "POST", `user prompt (${prompt.length} chars, ${messages.length} msg, direct)`);
   const session = new Session(sessionName, honcho.workspaceId, honcho.http, undefined, undefined, noEnsure);

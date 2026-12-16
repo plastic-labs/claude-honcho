@@ -306,7 +306,25 @@ The plugin hooks into Claude Code's lifecycle events:
 - **SessionStart**: Joins this chat's session to its repo and machine scopes, and injects the memory directives and your peer card
 - **UserPrompt**: Saves your messages (nothing is retrieved per turn; Claude calls `chat` when it needs memory)
 - **Stop**: Saves Claude's replies
-- **SessionEnd**: Clears local per-chat state
+- **SessionEnd**: Saves the last turn if a one-shot `claude -p` exited before its hooks finished, and clears local per-chat state
+
+### Prompts an agent wrote
+
+Claude Code delivers some prompts an agent wrote as if you typed them. They are saved on your peer like any prompt, with message metadata that marks them:
+
+| Key | Meaning |
+|---|---|
+| `subagent: true` | An agent wrote it, not you |
+| `parent_session_id` | The session that started this one, when known |
+| `handoff: true` | The brief that opened the session |
+
+They come from:
+
+- **A coordinator's relay** (`<relay from="coordinator" session="…" reason="spawn">`) with no message from you in it: saved as the relay's note. A message from you in the same envelope is saved as yours, unlabeled.
+- **A `claude` another session's agent started**, such as `claude -p` workers. Each session start writes `export HONCHO_PARENT_SESSION_ID=<session id>` to `CLAUDE_ENV_FILE`, so every command the agent runs inherits it. Every prompt of the session it starts is labeled, and the first is the hand-off.
+- **A prompt Claude Code records as not typed** (`textNotTyped` in the transcript, with no envelope), such as the brief a session hands a desktop side session. Only the transcript says so, so Stop labels the message after it is saved; no parent is known.
+
+Built-in Agent tool sub-agents are not saved at all. `/honcho import` labels relays and untyped prompts too.
 
 ## Troubleshooting
 

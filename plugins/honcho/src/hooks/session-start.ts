@@ -5,9 +5,10 @@ import { createHonchoClient, openSession } from "../honcho-client.js";
 import { renderSessionStart } from "../injection.js";
 import { resetMessageCount } from "../cache.js";
 import { Spinner } from "../spinner.js";
-import { setSessionLink } from "../state.js";
+import { markSessionStarted, setSessionLink } from "../state.js";
 import { honchoSessionUrl } from "../styles.js";
 import { getSessionScopes } from "../git.js";
+import { exportSessionForChildren } from "../agent-labels.js";
 import { logHook, logApiCall, logFlow, logAsync, setLogContext } from "../log.js";
 import { clearVerboseLog, visComposedInjection } from "../visual.js";
 
@@ -57,14 +58,6 @@ async function joinSession(
 }
 
 export async function handleSessionStart(): Promise<void> {
-  const migrated = await migrateConfig();
-  const config = loadConfig();
-  if (!config) {
-    const notice = getLocalCredentialNotice();
-    console.log(JSON.stringify({ systemMessage: notice ? `[honcho] ${notice}` : "[honcho] Not configured. Run /honcho setup to connect Honcho memory." }));
-    process.exit(0);
-  }
-
   let hookInput: HookInput = {};
   try {
     const input = getCachedStdin() ?? await readStdinText();
@@ -73,6 +66,23 @@ export async function handleSessionStart(): Promise<void> {
     }
   } catch {
     // No input or invalid JSON
+  }
+
+  // Every command this session's agent runs learns the session's id, so a
+  // `claude -p` worker it starts labels its prompts as this agent's (agent-labels.ts).
+  exportSessionForChildren(hookInput.session_id);
+
+  const migrated = await migrateConfig();
+  const config = loadConfig();
+  if (!config) {
+    const notice = getLocalCredentialNotice();
+    console.log(JSON.stringify({ systemMessage: notice ? `[honcho] ${notice}` : "[honcho] Not configured. Run /honcho setup to connect Honcho memory." }));
+    process.exit(0);
+  }
+  if (config.invalid) {
+    logHook("session-start", config.invalid);
+    console.log(JSON.stringify({ systemMessage: [migrated, config.invalid].filter(Boolean).join("\n") }));
+    process.exit(0);
   }
 
   const cwd = hookInput.workspace_roots?.[0] || hookInput.cwd || process.cwd();
@@ -94,6 +104,8 @@ export async function handleSessionStart(): Promise<void> {
   // of a chat that now writes to another one than it joined: a session strategy
   // or pin changed, or the chat moved to another repository.
   const source = hookInput.source ?? "startup";
+  // SessionEnd saves only what this run's hooks were cut off from (see session-end.ts).
+  if (claudeInstanceId) markSessionStarted(claudeInstanceId, source === "compact");
   if (source === "resume") {
     setSessionLink(honchoSessionUrl(config, sessionName), sessionName, claudeInstanceId);
     const joined = joinedSession(config.workspace, chatName);
