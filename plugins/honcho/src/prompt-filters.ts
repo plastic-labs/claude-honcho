@@ -13,6 +13,9 @@ const HARNESS_INJECTED_PATTERNS = [
   // Subagent hand-backs are also delivered as user turns. Require a tag-name
   // delimiter, not \b (which would also match <agent-message-example>).
   /^<agent-message(?=[\s/>])/,
+  // Either message behind the preamble line Claude Code puts in front of it:
+  // "Another Claude session sent a message:" or "... while you were working:".
+  /^Another Claude session sent a message[^\n:]*:\s*<(?:agent|cross-session)-message(?=[\s/>])/,
   // Keep known scaffold excluded when replay uses this classifier instead of
   // rejecting all XML-looking user content.
   /^<channel(?=[\s/>])/,
