@@ -68,7 +68,7 @@ describe("upgrading from 0.3.4", () => {
   });
 });
 
-describe("a hand-written block without schemaVersion (DEV-3614)", () => {
+describe("a hand-written block without schemaVersion", () => {
   let dir: string;
   let saved: NodeJS.ProcessEnv;
 

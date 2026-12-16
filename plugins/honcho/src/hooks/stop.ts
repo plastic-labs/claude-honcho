@@ -132,7 +132,7 @@ export function isOpeningPrompt(transcriptPath: string | undefined, text: string
   return !last || (last.opening && last.text === text.trim());
 }
 
-/** Label an already-saved prompt whose transcript entry has `textNotTyped` (DEV-3580). */
+/** Label an already-saved prompt whose transcript entry has `textNotTyped`. */
 export async function labelUntypedPrompt(
   config: HonchoCLAUDEConfig,
   sessionName: string,

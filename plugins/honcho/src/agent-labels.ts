@@ -1,4 +1,4 @@
-// Metadata for prompts an agent wrote in the user's slot (DEV-3580).
+// Metadata for prompts an agent wrote in the user's slot.
 
 import { appendFileSync, readFileSync } from "fs";
 import { agentRelay, isEnvelope } from "./prompt-filters.js";
