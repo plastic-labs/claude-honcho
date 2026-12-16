@@ -77,11 +77,7 @@ function humanText(envelope: string): string {
   return said.filter(Boolean).join("\n\n");
 }
 
-/**
- * An envelope body's text: the user's `<cited>` messages and every tag removed,
- * repeated until nothing changes so no tag survives split around another one.
- * Entities are left for unescapeXml, so what the agent wrote as `&lt;b&gt;` stays text.
- */
+/** A relay body without `<cited>` messages or tags, stripped until stable. */
 function withoutMarkup(body: string): string {
   let text = body;
   for (let before = ""; before !== text; ) {
@@ -91,23 +87,15 @@ function withoutMarkup(body: string): string {
   return text;
 }
 
-/** A relay another Claude session sent: its attributes and the text it wrote. */
+/** A relay's attributes and the text the sending agent wrote (its `<note>`s, else its body). */
 export interface Relay {
-  /** Who sent it (`from`), e.g. "coordinator". */
   from?: string;
-  /** The sending session's id (`session`). */
   session?: string;
-  /** Why it was sent (`reason`): "spawn" is the brief that opened this session. */
   reason?: string;
-  /** What the sender wrote: its `<note>`s, else its text without the user's `<cited>` messages. */
   text: string;
 }
 
-/**
- * The relay in a Claude project envelope that holds no message from the human, or
- * undefined: a human's message, a plain prompt, and an envelope without a relay
- * (channel events, thread activity) have none.
- */
+/** The relay in an envelope with no human message, if any. */
 export function agentRelay(prompt: string): Relay | undefined {
   const stripped = prompt.replace(LEADING_REMINDERS, "");
   if (!ENVELOPE.test(stripped.trim()) || humanText(stripped)) return undefined;

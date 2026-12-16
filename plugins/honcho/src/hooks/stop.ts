@@ -132,13 +132,7 @@ export function isOpeningPrompt(transcriptPath: string | undefined, text: string
   return !last || (last.opening && last.text === text.trim());
 }
 
-/**
- * Label the last prompt as an agent's after the fact, when only its transcript
- * entry says no one typed it (`textNotTyped`, with no envelope: a desktop side
- * session's brief). save-user-message saved it before that entry existed, so its
- * messages are found in the session and their metadata updated. Returns how many
- * were labeled, or undefined when nothing applies.
- */
+/** Label an already-saved prompt whose transcript entry has `textNotTyped` (DEV-3580). */
 export async function labelUntypedPrompt(
   config: HonchoCLAUDEConfig,
   sessionName: string,
