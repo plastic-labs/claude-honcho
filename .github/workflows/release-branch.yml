@@ -87,7 +87,9 @@ jobs:
           WAIT_MINUTES: ${{ inputs.wait_minutes }}
         run: |
           DEADLINE=$(( $(date +%s) + WAIT_MINUTES * 60 ))
-          until npm view "@honcho-ai/claude-honcho@$VERSION" version >/dev/null 2>&1; do
+          # Compare the output, not just the exit status: live means npm names
+          # exactly this version.
+          until [ "$(npm view "@honcho-ai/claude-honcho@$VERSION" version 2>/dev/null)" = "$VERSION" ]; do
             if [ "$(date +%s)" -ge "$DEADLINE" ]; then
               echo "::error::$VERSION was not approved on npm within $WAIT_MINUTES minutes. After approving, run: gh workflow run release-branch.yml -f version=$VERSION"
               exit 1
@@ -132,7 +134,7 @@ jobs:
             fi
           fi
           # Only an approved stage is visible to npm view.
-          if ! npm view "@honcho-ai/claude-honcho@$VERSION" version >/dev/null 2>&1; then
+          if [ "$(npm view "@honcho-ai/claude-honcho@$VERSION" version 2>/dev/null)" != "$VERSION" ]; then
             echo "::error::$VERSION is not on npm. Approve the staged version, then re-run this workflow."
             exit 1
           fi
