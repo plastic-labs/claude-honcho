@@ -145,23 +145,29 @@ gh workflow run release.yml -f version=0.4.0
 The workflow builds and validates the staged plugin, stamps the version into
 it, and stages it on npm as `@honcho-ai/claude-honcho` through trusted
 publishing. No npm token is stored anywhere. A staged version is not
-installable until a maintainer approves it with 2FA:
+installable until a maintainer approves it with 2FA. Wait for npm's malware
+scan to finish, then approve the staged version in the package's Staged
+Packages tab on npmjs.com, or run `npm stage list` and
+`npm stage approve <id>`.
 
-1. Wait for npm's malware scan to finish, then approve the staged version in
-   the package's Staged Packages tab on npmjs.com, or run `npm stage list`
-   and `npm stage approve <id>`.
-2. Publish the draft GitHub Release `honcho-v0.4.0` that the workflow
-   created. This creates the tag on the commit that was staged, and the
-   `Release branch` workflow then mirrors the approved npm tarball onto the
-   `release/honcho` branch. Prereleases and versions lower than the branch's
-   current one are not mirrored. The marketplace installs from this branch,
-   so a release does not reach users until this step runs.
+That is the last manual step. Every 15 minutes the `Release branch` workflow
+checks npm's `latest` dist-tag. Once it serves the new version, the workflow
+mirrors the approved npm tarball onto the `release/honcho` branch, which the
+marketplace installs from, and then publishes the draft GitHub Release
+`honcho-v0.4.0`, which creates the tag on the commit that was staged. To skip
+the wait, run it by hand:
+
+```bash
+gh workflow run release-branch.yml
+```
+
+Prereleases and versions lower than the branch's current one are not
+mirrored, and their drafts are not published automatically. Publishing a
+draft by hand still mirrors that version if it is already on npm.
 
 If the stage is rejected, delete the draft release. Prerelease versions
 (`0.4.0-rc.1`) stage under the `next` dist-tag. Re-dispatching a version that
-is already on npm only fills in a missing draft release. If the draft was
-published before the npm approval, re-run the `Release branch` workflow once
-the version is live.
+is already on npm only fills in a missing draft release.
 
 ## Questions?
 
