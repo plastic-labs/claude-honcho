@@ -13,7 +13,9 @@ name: Release branch
 #
 # The branch tracks what npm's latest tag serves: prereleases (which stage
 # under next) are never mirrored, and the branch never moves back to a lower
-# version. Roll back by pushing the branch by hand.
+# version. To roll back, first point npm's latest dist-tag at the older
+# version, then push the branch by hand; a branch-only rollback is undone by
+# the next scheduled run.
 #
 # Publishing a draft by hand still works: the release event mirrors that
 # version, provided it is already on npm.
@@ -63,7 +65,11 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+      # Sets serving=true only when the branch ends up at this version, so a
+      # version the branch declines (lower than its current one) never has its
+      # draft published.
       - name: Mirror npm tarball
+        id: mirror
         if: steps.version.outputs.version != ''
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -84,6 +90,7 @@ jobs:
           fi
           if [ "$CURRENT" = "$VERSION" ]; then
             echo "release/honcho already has $VERSION"
+            echo "serving=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -n "$CURRENT" ]; then
@@ -112,6 +119,7 @@ jobs:
           git -c http.extraheader="AUTHORIZATION: basic $AUTH" \
             push -f "https://github.com/$GITHUB_REPOSITORY.git" release/honcho
           echo "::notice::release/honcho now serves $VERSION"
+          echo "serving=true" >> "$GITHUB_OUTPUT"
 
       # Runs after the mirror, so anything that fires on "release published"
       # sees the branch already serving the version. Publishing creates the
@@ -119,7 +127,7 @@ jobs:
       # GITHUB_TOKEN starts no workflow runs, so this does not re-trigger
       # itself; webhooks and GitHub App subscriptions still get the event.
       - name: Publish draft release
-        if: steps.version.outputs.version != ''
+        if: steps.mirror.outputs.serving == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}

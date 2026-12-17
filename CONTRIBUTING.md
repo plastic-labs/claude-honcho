@@ -169,6 +169,11 @@ If the stage is rejected, delete the draft release. Prerelease versions
 (`0.4.0-rc.1`) stage under the `next` dist-tag. Re-dispatching a version that
 is already on npm only fills in a missing draft release.
 
+To roll back, first point npm's `latest` at the older version
+(`npm dist-tag add @honcho-ai/claude-honcho@<old> latest`), then push the
+older package onto `release/honcho` by hand. Pushing only the branch does not
+last: the next scheduled run puts npm's `latest` back on it.
+
 ## Questions?
 
 Open an issue at [github.com/plastic-labs/claude-honcho](https://github.com/plastic-labs/claude-honcho/issues).
