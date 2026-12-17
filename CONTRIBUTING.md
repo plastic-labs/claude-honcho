@@ -150,29 +150,27 @@ scan to finish, then approve the staged version in the package's Staged
 Packages tab on npmjs.com, or run `npm stage list` and
 `npm stage approve <id>`.
 
-That is the last manual step. Every 15 minutes the `Release branch` workflow
-checks npm's `latest` dist-tag. Once it serves the new version, the workflow
-mirrors the approved npm tarball onto the `release/honcho` branch, which the
-marketplace installs from, and then publishes the draft GitHub Release
-`honcho-v0.4.0`, which creates the tag on the commit that was staged. To skip
-the wait, run it by hand:
+That is the last manual step. The `Release` run waits up to two hours for
+the approval. Once npm serves the new version, it mirrors the approved npm
+tarball onto the `release/honcho` branch, which the marketplace installs from,
+and then publishes the draft GitHub Release `honcho-v0.4.0`, which creates the
+tag on the commit that was staged.
+
+If you approve after the two hours run out, finish the release by hand:
 
 ```bash
-gh workflow run release-branch.yml
+gh workflow run release-branch.yml -f version=0.4.0
 ```
 
-Prereleases and versions lower than the branch's current one are not
-mirrored, and their drafts are not published automatically. Publishing a
-draft by hand still mirrors that version if it is already on npm.
+Publishing the draft by hand does the same. Prerelease versions
+(`0.4.0-rc.1`) stage under the `next` dist-tag; they are not mirrored, and
+their drafts are not published automatically. Versions lower than the
+branch's current one are not mirrored either. Roll back by pushing the older
+package onto `release/honcho` by hand.
 
-If the stage is rejected, delete the draft release. Prerelease versions
-(`0.4.0-rc.1`) stage under the `next` dist-tag. Re-dispatching a version that
-is already on npm only fills in a missing draft release.
-
-To roll back, first point npm's `latest` at the older version
-(`npm dist-tag add @honcho-ai/claude-honcho@<old> latest`), then push the
-older package onto `release/honcho` by hand. Pushing only the branch does not
-last: the next scheduled run puts npm's `latest` back on it.
+If the stage is rejected, delete the draft release; the waiting run fails
+when its two hours run out. Re-dispatching a version that is already on npm
+only fills in a missing draft release and finishes the release.
 
 ## Questions?
 

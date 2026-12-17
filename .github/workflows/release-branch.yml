@@ -1,35 +1,40 @@
 name: Release branch
 
-# Finishes a release once its npm stage is approved: mirrors the package npm
-# serves as latest onto the release/honcho orphan branch, which
-# marketplace.json installs from (the Claude desktop app rejects npm sources),
-# then publishes the draft GitHub Release that release.yml created, which
-# creates the tag.
+# Finishes a release once its npm stage is approved: mirrors the approved
+# package onto the release/honcho orphan branch, which marketplace.json
+# installs from (the Claude desktop app rejects npm sources), then publishes
+# the draft GitHub Release that release.yml created, which creates the tag.
 #
-# npm sends GitHub no event when a maintainer approves a staged version, so a
-# schedule checks npm's latest dist-tag every 15 minutes. A run with nothing
-# to do makes one npm lookup and one GitHub API call. Approving on npm is the
-# last manual step of a release.
+# release.yml calls this after staging, with wait_minutes set: npm sends
+# GitHub no event when a maintainer approves a staged version, so the job
+# waits for the version to appear on npm. Approving on npm is the last manual
+# step of a release. If the approval comes after the wait runs out, finish by
+# hand: `gh workflow run release-branch.yml -f version=<version>`, or publish
+# the draft release.
 #
-# The branch tracks what npm's latest tag serves: prereleases (which stage
-# under next) are never mirrored, and the branch never moves back to a lower
-# version. To roll back, first point npm's latest dist-tag at the older
-# version, then push the branch by hand; a branch-only rollback is undone by
-# the next scheduled run.
-#
-# Publishing a draft by hand still works: the release event mirrors that
-# version, provided it is already on npm.
+# The branch gets the tarball npm serves, so it never carries an unapproved or
+# rejected build. Prereleases (which stage under next) are never mirrored, and
+# the branch never moves back to a lower version. Roll back by pushing the
+# branch by hand.
 
 on:
-  schedule:
-    - cron: "7,22,37,52 * * * *"
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      wait_minutes:
+        description: "How long to wait for the version to appear on npm"
+        type: number
+        default: 0
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to mirror (empty: npm's latest)"
+        type: string
+        required: false
   release:
     types: [published]
-
-concurrency:
-  group: release-branch
-  cancel-in-progress: false
 
 permissions: {}
 
@@ -37,17 +42,26 @@ jobs:
   mirror:
     if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'honcho-v')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Covers release.yml's two-hour wait plus the mirror itself.
+    timeout-minutes: 140
+    # Job-level: a called workflow's runs share the caller's workflow-level
+    # concurrency group.
+    concurrency:
+      group: release-branch
+      cancel-in-progress: false
     permissions:
       contents: write # release/honcho branch, publishing the draft release
     steps:
       - name: Pick version
         id: version
         env:
+          INPUT_VERSION: ${{ inputs.version }}
           EVENT: ${{ github.event_name }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          if [ "$EVENT" = "release" ]; then
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          elif [ "$EVENT" = "release" ]; then
             VERSION="${TAG#honcho-v}"
           else
             # Fail closed: a failed lookup is an error, not "nothing to do".
@@ -64,6 +78,23 @@ jobs:
             VERSION=""
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # Only an approved stage is visible to npm view.
+      - name: Wait for npm approval
+        if: steps.version.outputs.version != '' && inputs.wait_minutes > 0
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          WAIT_MINUTES: ${{ inputs.wait_minutes }}
+        run: |
+          DEADLINE=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+          until npm view "@honcho-ai/claude-honcho@$VERSION" version >/dev/null 2>&1; do
+            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+              echo "::error::$VERSION was not approved on npm within $WAIT_MINUTES minutes. After approving, run: gh workflow run release-branch.yml -f version=$VERSION"
+              exit 1
+            fi
+            sleep 30
+          done
+          echo "$VERSION is live on npm"
 
       # Sets serving=true only when the branch ends up at this version, so a
       # version the branch declines (lower than its current one) never has its
@@ -102,7 +133,7 @@ jobs:
           fi
           # Only an approved stage is visible to npm view.
           if ! npm view "@honcho-ai/claude-honcho@$VERSION" version >/dev/null 2>&1; then
-            echo "::error::$VERSION is not on npm. Approve the staged version; the next scheduled run mirrors it."
+            echo "::error::$VERSION is not on npm. Approve the staged version, then re-run this workflow."
             exit 1
           fi
           WORK="$(mktemp -d)"
