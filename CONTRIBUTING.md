@@ -145,23 +145,32 @@ gh workflow run release.yml -f version=0.4.0
 The workflow builds and validates the staged plugin, stamps the version into
 it, and stages it on npm as `@honcho-ai/claude-honcho` through trusted
 publishing. No npm token is stored anywhere. A staged version is not
-installable until a maintainer approves it with 2FA:
+installable until a maintainer approves it with 2FA. Wait for npm's malware
+scan to finish, then approve the staged version in the package's Staged
+Packages tab on npmjs.com, or run `npm stage list` and
+`npm stage approve <id>`.
 
-1. Wait for npm's malware scan to finish, then approve the staged version in
-   the package's Staged Packages tab on npmjs.com, or run `npm stage list`
-   and `npm stage approve <id>`.
-2. Publish the draft GitHub Release `honcho-v0.4.0` that the workflow
-   created. This creates the tag on the commit that was staged, and the
-   `Release branch` workflow then mirrors the approved npm tarball onto the
-   `release/honcho` branch. Prereleases and versions lower than the branch's
-   current one are not mirrored. The marketplace installs from this branch,
-   so a release does not reach users until this step runs.
+That is the last manual step. The `Release` run waits up to two hours for
+the approval. Once npm serves the new version, it mirrors the approved npm
+tarball onto the `release/honcho` branch, which the marketplace installs from,
+and then publishes the draft GitHub Release `honcho-v0.4.0`, which creates the
+tag on the commit that was staged.
 
-If the stage is rejected, delete the draft release. Prerelease versions
-(`0.4.0-rc.1`) stage under the `next` dist-tag. Re-dispatching a version that
-is already on npm only fills in a missing draft release. If the draft was
-published before the npm approval, re-run the `Release branch` workflow once
-the version is live.
+If you approve after the two hours run out, finish the release by hand:
+
+```bash
+gh workflow run release-branch.yml -f version=0.4.0
+```
+
+Publishing the draft by hand does the same. Prerelease versions
+(`0.4.0-rc.1`) stage under the `next` dist-tag; they are not mirrored, and
+their drafts are not published automatically. Versions lower than the
+branch's current one are not mirrored either. Roll back by pushing the older
+package onto `release/honcho` by hand.
+
+If the stage is rejected, delete the draft release; the waiting run fails
+when its two hours run out. Re-dispatching a version that is already on npm
+only fills in a missing draft release and finishes the release.
 
 ## Questions?
 

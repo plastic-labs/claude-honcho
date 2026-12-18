@@ -7,9 +7,11 @@ name: Release
 #
 # Publishing is staged: this workflow stages the version on npm through
 # trusted publishing (OIDC, no stored token), and a maintainer approves it with
-# 2FA on npmjs.com or with `npm stage approve`. The GitHub Release is created as
-# a draft; publish it after approving on npm, which creates the tag and runs
-# release-branch.yml to mirror the approved package onto release/honcho.
+# 2FA on npmjs.com or with `npm stage approve`. That approval is the last manual
+# step: the GitHub Release is created as a draft, and the finish job waits up
+# to two hours for the approval, then runs release-branch.yml to mirror the
+# approved package onto release/honcho and publish the draft, which creates
+# the tag.
 #
 # Re-dispatching a version that is already on npm skips staging and only
 # fills in a missing draft release.
@@ -44,6 +46,9 @@ jobs:
     permissions:
       contents: write # draft GitHub Release
       id-token: write # npm trusted publishing and provenance
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     defaults:
       run:
         working-directory: plugins/honcho
@@ -149,13 +154,13 @@ jobs:
             exit 1
           else
             npm stage publish .stage --provenance --access public --tag "$DIST_TAG"
-            echo "::notice::Staged $VERSION. Approve it at https://www.npmjs.com/package/@honcho-ai/claude-honcho or with npm stage approve, then publish the draft release honcho-v$VERSION."
+            echo "::notice::Staged $VERSION. Approve it at https://www.npmjs.com/package/@honcho-ai/claude-honcho or with npm stage approve. The finish job waits up to two hours for the approval, then moves release/honcho to $VERSION and publishes the draft release honcho-v$VERSION."
           fi
 
       # A draft release creates no tag until it is published, so a rejected
       # stage leaves nothing behind but the draft. --target pins the tag to
-      # the exact commit that was staged. Publishing the draft triggers
-      # release-branch.yml.
+      # the exact commit that was staged. The finish job publishes the draft
+      # once the version is approved and mirrored.
       - name: Draft GitHub Release
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -173,3 +178,16 @@ jobs:
               --generate-notes \
               $([ "$PRERELEASE" = "true" ] && echo --prerelease)
           fi
+
+  # A separate job, outside the npm environment and without id-token, so the
+  # wait for approval holds no publish credentials. Prereleases are not
+  # mirrored, so there is nothing to wait for.
+  finish:
+    needs: release
+    if: needs.release.outputs.prerelease == 'false'
+    permissions:
+      contents: write # release/honcho branch, publishing the draft release
+    uses: ./.github/workflows/release-branch.yml
+    with:
+      version: ${{ needs.release.outputs.version }}
+      wait_minutes: 120
