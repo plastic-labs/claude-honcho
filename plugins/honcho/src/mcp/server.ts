@@ -1,6 +1,6 @@
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
-import { Honcho } from "@honcho-ai/sdk";
+import { Honcho, type Message } from "@honcho-ai/sdk";
 import { existsSync, readFileSync } from "fs";
 import {
   loadConfig,
@@ -13,13 +13,17 @@ import {
   getEndpointInfo,
   getKnownHosts,
   getConfigIssues,
+  invalidName,
   legacyEnv,
   setDetectedHost,
   type HonchoCLAUDEConfig,
   getPluginVersion,
   refreshCredential,
+  getLocalOverrides,
+  getLocalCredentialNotice,
 } from "../config.js";
-import { setClientApiKey } from "../honcho-client.js";
+import { getLocalContext, localContextFor, setLocalConfigContext } from "../local-config.js";
+import { newHonchoClient, setClientApiKey } from "../honcho-client.js";
 import { honchoSessionUrl } from "../styles.js";
 import { createTasksExtension } from "./tasks.js";
 
@@ -152,7 +156,20 @@ function handleGetConfig() {
     }
   }
 
+  if (cfg?.invalid) warnings.push(cfg.invalid);
   warnings.push(...getConfigIssues(host));
+
+  const local = getLocalContext();
+  if (local) {
+    const fields = getLocalOverrides();
+    warnings.push(
+      `Repo-local config ${local.path} is active for this project` +
+      (fields.length ? ` and sets ${fields.join(", ")}` : "") +
+      `. Edit that file to change this project's settings.`
+    );
+    const notice = getLocalCredentialNotice();
+    if (notice) warnings.push(notice);
+  }
 
   // Pre-render the status card
   const hostLabel = endpointInfo
@@ -172,7 +189,10 @@ function handleGetConfig() {
   return {
     content: [{
       type: "text",
-      text: JSON.stringify({ card, resolved, current, host: hostInfo, warnings, configPath: cfgPath, configExists: cfgExists }, null, 2),
+      text: JSON.stringify({
+        card, resolved, current, host: hostInfo, warnings, configPath: cfgPath, configExists: cfgExists,
+        localConfig: { active: !!local, path: local?.path ?? null, overrides: getLocalOverrides() },
+      }, null, 2),
     }],
   };
 }
@@ -181,7 +201,7 @@ function handleGetConfig() {
 // set_config handler
 // ============================================
 
-async function handleSetConfig(args: Record<string, unknown>) {
+export async function handleSetConfig(args: Record<string, unknown>) {
   const field = args.field;
   if (typeof field !== "string" || !field) {
     return {
@@ -191,6 +211,16 @@ async function handleSetConfig(args: Record<string, unknown>) {
   }
   const value = args.value;
   const confirm = args.confirm === true;
+
+  if (field === "workspace" || field === "peerName" || field === "aiPeer") {
+    const invalid = invalidName(field, String(value));
+    if (invalid) {
+      return {
+        content: [{ type: "text", text: JSON.stringify({ success: false, field, error: invalid }, null, 2) }],
+        isError: true,
+      };
+    }
+  }
 
   // Dangerous field gate
   if (DANGEROUS_FIELDS.has(field) && !confirm) {
@@ -208,6 +238,24 @@ async function handleSetConfig(args: Record<string, unknown>) {
           description: descriptions[field] ?? "Pass confirm=true to proceed.",
         }, null, 2),
       }],
+    };
+  }
+
+  // The plugin never writes a repo-local config, and the global value would not
+  // apply in this project while that file sets the field.
+  const local = getLocalContext();
+  if (local && (getLocalOverrides() as string[]).includes(field)) {
+    return {
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          success: false,
+          field,
+          localConfig: local.path,
+          error: `${field} is set by this project's repo-local config (${local.path}). Edit that file to change it here; the plugin does not write it.`,
+        }, null, 2),
+      }],
+      isError: true,
     };
   }
 
@@ -327,6 +375,12 @@ const NOT_CONFIGURED_RESULT = {
   isError: true,
 };
 
+/** NOT_CONFIGURED_RESULT, or why this project's repo-local server has no credential. */
+function notConfiguredResult() {
+  const notice = getLocalCredentialNotice();
+  return notice ? { content: [{ type: "text", text: notice }], isError: true } : NOT_CONFIGURED_RESULT;
+}
+
 interface HonchoClients {
   config: HonchoCLAUDEConfig;
   honcho: Honcho;
@@ -336,14 +390,14 @@ interface HonchoClients {
 /** Build the Honcho clients from the current config, or null when no API key is configured. */
 function createClients(): HonchoClients | null {
   const config = loadConfig();
-  if (!config) return null;
+  if (!config || config.invalid) return null;
   return {
     config,
-    honcho: new Honcho(getHonchoClientOptions(config)),
+    honcho: newHonchoClient(getHonchoClientOptions(config)),
     // Dedicated client for dialectic queries, which run far past the shared
     // 8s timeout (≈80s at max reasoning). No retries: the chat case enforces
     // one DIALECTIC_TIMEOUT_MS deadline across the whole flow.
-    honchoDialectic: new Honcho({
+    honchoDialectic: newHonchoClient({
       ...getHonchoClientOptions(config),
       timeout: DIALECTIC_TIMEOUT_MS,
       maxRetries: 0,
@@ -548,8 +602,30 @@ export function buildMcpServer(handlers: { listTools: () => Promise<any>; callTo
   return mcp;
 }
 
+/** The `search` tool's result: each message with who wrote it (the SDK's `peerId`). */
+export function searchResults(
+  messages: Message[],
+  conclusions: Array<{ id: string; content: string; createdAt?: string }>,
+) {
+  return {
+    messages: messages.map((msg) => ({
+      content: msg.content,
+      peerId: msg.peerId,
+      createdAt: msg.createdAt,
+    })),
+    conclusions: conclusions.map((c) => ({
+      id: c.id,
+      content: c.content,
+      createdAt: c.createdAt,
+    })),
+  };
+}
+
 export async function runMcpServer(): Promise<void> {
   setDetectedHost("claude_code");
+  // The project Claude Code launched this server for; its repo-local config, if any, applies.
+  const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  setLocalConfigContext(projectDir, "claude_code");
   // Without a key the server still starts; every tool answers with setup
   // instructions until a config appears, then the clients are built on first use.
   let clients = createClients();
@@ -565,18 +641,24 @@ export async function runMcpServer(): Promise<void> {
   // Results are built as plain objects; the SDK validates them on the way out.
   async function callTool(name: string, args: Record<string, unknown> | undefined): Promise<any> {
 
-    clients ??= createClients();
-    if (!clients) {
-      return NOT_CONFIGURED_RESULT;
+    // A project that turns Honcho off is off for the tools too, as it is for the
+    // hooks: nothing is read from or written to its memory. The file is read on
+    // every call, so turning a project off applies without a restart.
+    if (name !== "get_config" && name !== "set_config") {
+      const off = localContextFor(projectDir, "claude_code");
+      if (off?.settings.enabled === false) {
+        return {
+          content: [{ type: "text", text: `Honcho is turned off for this project by ${off.path} ("enabled": false).` }],
+          isError: true,
+        };
+      }
     }
-    const { config, honcho, honchoDialectic } = clients;
-    // A hook may have refreshed the OAuth grant since the last call, which
-    // supersedes our token; re-read it and swap it in place on both clients.
-    await refreshCredential(config);
-    setClientApiKey(honcho, config.apiKey);
-    setClientApiKey(honchoDialectic, config.apiKey);
 
-    // ── Config tools (no Honcho session needed) ──
+    // Still unconnected: read the repo-local file again, so the apiKey a notice
+    // asked for takes effect without a restart, as a new global config does.
+    if (!clients) setLocalConfigContext(projectDir, "claude_code");
+
+    // ── Config tools (no Honcho client needed, so they can fix a bad config) ──
 
     if (name === "get_config") {
       return handleGetConfig();
@@ -585,6 +667,18 @@ export async function runMcpServer(): Promise<void> {
     if (name === "set_config") {
       return handleSetConfig(args as Record<string, unknown>);
     }
+
+    clients ??= createClients();
+    if (!clients) {
+      const invalid = loadConfig()?.invalid;
+      return invalid ? { content: [{ type: "text", text: invalid }], isError: true } : notConfiguredResult();
+    }
+    const { config, honcho, honchoDialectic } = clients;
+    // A hook may have refreshed the OAuth grant since the last call, which
+    // supersedes our token; re-read it and swap it in place on both clients.
+    await refreshCredential(config);
+    setClientApiKey(honcho, config.apiKey);
+    setClientApiKey(honchoDialectic, config.apiKey);
 
     // ── Peer-only tools (no session needed) ──
 
@@ -665,18 +759,7 @@ export async function runMcpServer(): Promise<void> {
             userPeer.conclusionsOf(config.peerName).query(query, limit, undefined, DERIVED_ONLY).catch(() => []),
           ]);
 
-          const results = {
-            messages: messages.map((msg: any) => ({
-              content: msg.content,
-              peerId: msg.peer,
-              createdAt: msg.createdAt || msg.created_at,
-            })),
-            conclusions: conclusions.map((c) => ({
-              id: c.id,
-              content: c.content,
-              createdAt: c.createdAt,
-            })),
-          };
+          const results = searchResults(messages, conclusions);
 
           return {
             content: [

@@ -1,49 +1,113 @@
 name: Release branch
 
-# Mirrors an approved release onto the release/honcho orphan branch, which
-# marketplace.json installs from (the Claude desktop app rejects npm sources).
+# Finishes a release once its npm stage is approved: mirrors the approved
+# package onto the release/honcho orphan branch, which marketplace.json
+# installs from (the Claude desktop app rejects npm sources), then publishes
+# the draft GitHub Release that release.yml created, which creates the tag.
 #
-# Runs when a maintainer publishes the draft release that release.yml
-# created, which they do only after approving the staged version on npm. The
-# branch gets the tarball npm serves, so it never carries an unapproved or
-# rejected build.
+# release.yml calls this after staging, with wait_minutes set: npm sends
+# GitHub no event when a maintainer approves a staged version, so the job
+# waits for the version to appear on npm. Approving on npm is the last manual
+# step of a release. If the approval comes after the wait runs out, finish by
+# hand: `gh workflow run release-branch.yml -f version=<version>`, or publish
+# the draft release.
 #
-# The branch tracks what npm's latest tag serves: prereleases are skipped, and
-# so is any version lower than the one already on the branch. Roll back by
-# pushing the branch by hand.
+# The branch gets the tarball npm serves, so it never carries an unapproved or
+# rejected build. Prereleases (which stage under next) are never mirrored, and
+# the branch never moves back to a lower version. Roll back by pushing the
+# branch by hand.
 
 on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      wait_minutes:
+        description: "How long to wait for the version to appear on npm"
+        type: number
+        default: 0
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to mirror (empty: npm's latest)"
+        type: string
+        required: false
   release:
     types: [published]
-
-concurrency:
-  group: release-branch
-  cancel-in-progress: false
 
 permissions: {}
 
 jobs:
   mirror:
-    if: startsWith(github.event.release.tag_name, 'honcho-v')
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'honcho-v')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Covers release.yml's two-hour wait plus the mirror itself.
+    timeout-minutes: 140
+    # Job-level: a called workflow's runs share the caller's workflow-level
+    # concurrency group.
+    concurrency:
+      group: release-branch
+      cancel-in-progress: false
     permissions:
-      contents: write # release/honcho branch
+      contents: write # release/honcho branch, publishing the draft release
     steps:
-      - name: Mirror npm tarball
+      - name: Pick version
+        id: version
         env:
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT: ${{ github.event_name }}
           TAG: ${{ github.event.release.tag_name }}
-          GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="${TAG#honcho-v}"
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          elif [ "$EVENT" = "release" ]; then
+            VERSION="${TAG#honcho-v}"
+          else
+            # Fail closed: a failed lookup is an error, not "nothing to do".
+            VERSION="$(npm view @honcho-ai/claude-honcho dist-tags.latest)"
+          fi
+          # Whole-string match: [[ =~ ]] anchors reject embedded CR/LF, which
+          # would otherwise reach GITHUB_OUTPUT.
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::'$TAG' does not name a valid semver version"
+            echo "::error::'$VERSION' is not a valid semver version"
             exit 1
           fi
           if [[ "$VERSION" == *-* ]]; then
             echo "::notice::$VERSION is a prerelease; release/honcho tracks stable versions only"
-            exit 0
+            VERSION=""
           fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # Only an approved stage is visible to npm view.
+      - name: Wait for npm approval
+        if: steps.version.outputs.version != '' && inputs.wait_minutes > 0
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          WAIT_MINUTES: ${{ inputs.wait_minutes }}
+        run: |
+          DEADLINE=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+          # Compare the output, not just the exit status: live means npm names
+          # exactly this version.
+          until [ "$(npm view "@honcho-ai/claude-honcho@$VERSION" version 2>/dev/null)" = "$VERSION" ]; do
+            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+              echo "::error::$VERSION was not approved on npm within $WAIT_MINUTES minutes. After approving, run: gh workflow run release-branch.yml -f version=$VERSION"
+              exit 1
+            fi
+            sleep 30
+          done
+          echo "$VERSION is live on npm"
+
+      # Sets serving=true only when the branch ends up at this version, so a
+      # version the branch declines (lower than its current one) never has its
+      # draft published.
+      - name: Mirror npm tarball
+        id: mirror
+        if: steps.version.outputs.version != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
           # Fail closed: only a confirmed 404 (no branch yet) counts as absence.
           set +e
           BRANCH_OUT="$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=release/honcho" --jq .content 2>&1)"
@@ -57,7 +121,12 @@ jobs:
             echo "::error::release/honcho lookup failed: $BRANCH_OUT"
             exit 1
           fi
-          if [ -n "$CURRENT" ] && [ "$CURRENT" != "$VERSION" ]; then
+          if [ "$CURRENT" = "$VERSION" ]; then
+            echo "release/honcho already has $VERSION"
+            echo "serving=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$CURRENT" ]; then
             HIGHEST="$(printf '%s\n%s\n' "$CURRENT" "$VERSION" | sort -V | tail -n1)"
             if [ "$HIGHEST" != "$VERSION" ]; then
               echo "::notice::release/honcho already has $CURRENT; not moving it back to $VERSION"
@@ -65,7 +134,7 @@ jobs:
             fi
           fi
           # Only an approved stage is visible to npm view.
-          if ! npm view "@honcho-ai/claude-honcho@$VERSION" version >/dev/null 2>&1; then
+          if [ "$(npm view "@honcho-ai/claude-honcho@$VERSION" version 2>/dev/null)" != "$VERSION" ]; then
             echo "::error::$VERSION is not on npm. Approve the staged version, then re-run this workflow."
             exit 1
           fi
@@ -82,3 +151,34 @@ jobs:
           AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c http.extraheader="AUTHORIZATION: basic $AUTH" \
             push -f "https://github.com/$GITHUB_REPOSITORY.git" release/honcho
+          echo "::notice::release/honcho now serves $VERSION"
+          echo "serving=true" >> "$GITHUB_OUTPUT"
+
+      # Runs after the mirror, so anything that fires on "release published"
+      # sees the branch already serving the version. Publishing creates the
+      # tag on the commit release.yml staged. A release published with
+      # GITHUB_TOKEN starts no workflow runs, so this does not re-trigger
+      # itself; webhooks and GitHub App subscriptions still get the event.
+      - name: Publish draft release
+        if: steps.mirror.outputs.serving == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="honcho-v$VERSION"
+          # REST only: releases/tags/ does not serve drafts, so find the
+          # release in the list (drafts included, given contents: write).
+          RELEASE="$(gh api "repos/$GH_REPO/releases?per_page=100" \
+            --jq "[.[] | select(.tag_name == \"$TAG\")][0] | if . == null then \"\" else \"\(.id) \(.draft)\" end")"
+          if [ -z "$RELEASE" ]; then
+            echo "::warning::No GitHub release $TAG to publish. Re-dispatch release.yml with $VERSION to create the draft."
+            exit 0
+          fi
+          read -r ID DRAFT <<< "$RELEASE"
+          if [ "$DRAFT" = "true" ]; then
+            gh api -X PATCH "repos/$GH_REPO/releases/$ID" -F draft=false -f make_latest=true >/dev/null
+            echo "::notice::Published GitHub release $TAG"
+          else
+            echo "$TAG is already published"
+          fi

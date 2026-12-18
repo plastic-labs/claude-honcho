@@ -4,23 +4,33 @@
  */
 import type { Page, Conclusion } from "@honcho-ai/sdk";
 import type { QueueStatus } from "@honcho-ai/sdk";
-import { loadConfig, getEndpointInfo, getSessionName, describeAuth, getAuthNotice } from "../config.js";
+import { loadConfig, getEndpointInfo, getSessionName, describeAuth, getAuthNotice, getDetectedHost, getLocalCredentialNotice, getLocalOverrides, isHonchoEnabled, isMessageSavingEnabled } from "../config.js";
+import { getLocalContext, setLocalConfigContext } from "../local-config.js";
 import { createHonchoClient } from "../honcho-client.js";
 import * as s from "../styles.js";
 
 export async function status(): Promise<void> {
+  // Runs in the session's working directory: its repo-local config applies.
+  setLocalConfigContext(process.cwd(), getDetectedHost());
   console.log("");
   console.log(s.header("honcho status"));
   console.log("");
 
   const config = loadConfig();
   if (!config) {
-    console.log(s.warn("Not configured"));
-    console.log(s.dim("Run /honcho setup to sign in, or set the HONCHO_API_KEY environment variable"));
+    const notice = getLocalCredentialNotice();
+    console.log(s.warn(notice ? "No credential for this project's server" : "Not configured"));
+    console.log(s.dim(notice ?? "Run /honcho setup to sign in, or set the HONCHO_API_KEY environment variable"));
     return;
   }
 
   const endpointInfo = getEndpointInfo(config);
+  if (config.invalid) {
+    console.log(`  ${s.label("Connection")}:  ${s.error("not connected")}`);
+    console.log(`  ${s.warn(config.invalid)}`);
+    console.log("");
+    return;
+  }
 
   try {
     const honcho = await createHonchoClient(config);
@@ -43,6 +53,13 @@ export async function status(): Promise<void> {
     console.log(`  ${s.label("Session")}:     ${getSessionName() ?? "unknown"}`);
     console.log(`  ${s.label("Peers")}:       ${config.peerName} / ${config.aiPeer}`);
     console.log(`  ${s.label("Auth")}:        ${describeAuth(config)}`);
+    const local = getLocalContext();
+    if (local) {
+      const fields = getLocalOverrides();
+      const off = !isHonchoEnabled() ? "plugin off here" : !isMessageSavingEnabled() ? "messages not saved" : "";
+      const notes = [fields.length ? `sets ${fields.join(", ")}` : "", off].filter(Boolean).join("; ");
+      console.log(`  ${s.label("Repo config")}: ${local.path}${notes ? s.dim(`  (${notes})`) : ""}`);
+    }
     const authNotice = getAuthNotice(config);
     if (authNotice) console.log(`  ${s.warn(authNotice)}`);
 
