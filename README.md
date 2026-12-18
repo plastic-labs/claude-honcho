@@ -104,7 +104,6 @@ The honcho plugin provides these tools via MCP:
 | ------------------- | ----------------------------------------------------------- |
 | `/honcho:interview` | Interview to capture stable, cross-project user preferences |
 | `/honcho:insights`  | Distill memory into CLAUDE.md edits, style rules, skill ideas |
-| `/honcho:recall`    | Loaded by Claude on its own: asks `chat` what you prefer or decided before work that could depend on it |
 | `/honcho`           | Opens the Honcho pane. `/honcho setup` (sign in or enter an API key), `/honcho status`, `/honcho config`, `/honcho set <field> <value>` and `/honcho import` (backfill past sessions; `--yes` to upload) answer at once, without a Claude turn |
 
 **Honcho pane.** Click `● honcho` in the prompt footer, or run `/honcho`, to open a pane beside the chat with a link to this chat's session in Honcho, your dream history and your peer card. Select a dream or the peer card to see it in full.
