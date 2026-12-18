@@ -16,6 +16,8 @@ const HARNESS_INJECTED_PATTERNS = [
   // Either message behind the preamble line Claude Code puts in front of it:
   // "Another Claude session sent a message:" or "... while you were working:".
   /^Another Claude session sent a message[^\n:]*:\s*<(?:agent|cross-session)-message(?=[\s/>])/,
+  // A desktop-app scheduled task fires its stored prompt in this envelope (#181).
+  /^<scheduled-task(?=[\s/>])/,
   // Keep known scaffold excluded when replay uses this classifier instead of
   // rejecting all XML-looking user content.
   /^<channel(?=[\s/>])/,

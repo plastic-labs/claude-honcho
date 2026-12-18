@@ -28,6 +28,7 @@ All notable changes to claude-honcho will be documented in this file.
 
 ### Fixed
 
+- Two kinds of turn that Claude Code puts in the user slot are no longer saved as your messages: a subagent's hand-back behind the "Another Claude session sent a message:" line, and a desktop scheduled task's stored prompt (`<scheduled-task>`).
 - A `hosts.claude_code` block written by hand without `schemaVersion` keeps its `baseUrl` and `peerName` on the first start. Before, the upgrade removed them and the plugin used Honcho cloud under your login name.
 - The README's config file for a local Honcho instance now carries `"schemaVersion": 2`. Without it the block is read as a 0.3.x file, its `baseUrl` is ignored and the plugin uses Honcho cloud.
 - A `baseUrl` with a path, such as a self-hosted Honcho behind a reverse proxy at `/honcho`, keeps its path. `https://api.honcho.dev/v3/` counts as Honcho cloud and shows the session link.

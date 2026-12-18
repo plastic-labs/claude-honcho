@@ -104,6 +104,18 @@ describe("isHarnessInjected", () => {
   ])("prompt that only mentions the preamble is user input: %p", (prompt) => {
     expect(isHarnessInjected(prompt)).toBe(false);
   });
+  test("desktop scheduled-task prompt is harness-injected", () => {
+    const fired = '<scheduled-task name="daily-brief" file="/Users/x/.claude/scheduled-tasks/daily-brief.md">\nSummarise yesterday.\n</scheduled-task>';
+    expect(isHarnessInjected(fired)).toBe(true);
+    expect(isHarnessInjected(worktreeNotice + fired)).toBe(true);
+  });
+
+  test.each([
+    "why did <scheduled-task> end up in my memory?",
+    "<scheduled-tasks> is a folder I made",
+  ])("prompt that only mentions the scheduled-task tag is user input: %p", (prompt) => {
+    expect(isHarnessInjected(prompt)).toBe(false);
+  });
 });
 
 describe("isSlashCommand", () => {
