@@ -4,10 +4,25 @@ All notable changes to claude-honcho will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-18
+
+### Added
+
+- `chat` runs as an MCP task in Claude Code v2.1.304 or later: the call returns at once, Claude keeps working, and the answer arrives when Honcho finishes. Older clients, and clients that don't declare the MCP tasks extension, still get a synchronous answer. The MCP server now uses `@modelcontextprotocol/server` 2.x and speaks protocol revision 2026-07-28 as well as the 2025-era handshake.
+
+### Changed
+
+- The session-start memory directives tell Claude to call `chat` before it writes, changes, plans or sets up anything you will review, and when you refer to earlier work, with one specific question per call. They tell it to skip `chat` for lookups that can't depend on you.
+
+### Fixed
+
+- Two kinds of turn that Claude Code puts in the user slot are no longer saved as your messages: a subagent's hand-back behind the "Another Claude session sent a message:" line, and a desktop scheduled task's stored prompt (`<scheduled-task>`).
+
+## [0.4.0] – [0.4.2] - 2026-11-11 to 2026-12-16
+
 ### Added
 
 - `/honcho setup` signs in to Honcho cloud with your browser, or takes an API key, then asks what Honcho should call you. A browser sign-in refreshes its own token.
-- `chat` runs as an MCP task in Claude Code v2.1.304 or later: the call returns at once, Claude keeps working, and the answer arrives when Honcho finishes. Older clients, and clients that don't declare the MCP tasks extension, still get a synchronous answer. The MCP server now uses `@modelcontextprotocol/server` 2.x and speaks protocol revision 2026-07-28 as well as the 2025-era handshake.
 - Each new session joins two Honcho scopes, named after its git repository and the machine's hostname. `chat` takes `scope` to answer only from one scope's sessions, or `workspace: true` to ask across the whole workspace.
 - A repository's `.honcho/config.json` overrides `~/.honcho/config.json` for everything under it (the nearest file wins): its own workspace, peers, server or key, with everything it doesn't set taken from the global config. The plugin never writes the file, and `set_config` refuses a field it sets. `sessionName` or `sessionStrategy` (`per-repo`, `per-directory`) put the project's chats into one shared session, the repo scope is the project root's (`splitSubmodules` gives nested repositories their own), and `saveMessages: false` or `enabled: false` keeps a project out of Honcho. `/honcho import` sends each transcript where its project's config says. Your own credential, the global API key or `HONCHO_API_KEY`, is only ever sent to your global server: a file whose `baseUrl` names another server needs its own `apiKey`, and that `apiKey` goes only to the server its file names. Keep the file out of git (add `.honcho/` to `.gitignore`): session start warns when it is tracked, and names the server whenever the file sends the project's memory somewhere other than your global server. The search for the file stops below your home directory and skips a file owned by another user. `enabled: false` also turns off the memory tools in that project.
 - `sessionStrategy` in the `claude_code` block of `~/.honcho/config.json` puts chats into shared sessions, in every project: `"per-repo"` gives each git repository one session named after its folder, `"per-directory"` one per working directory. Unset, each chat keeps its own session. A value left in the block by 0.3.x takes effect again instead of being deleted at session start. A project's `.honcho/config.json` still decides for its own tree, and one that sets no session of its own follows the global strategy. `/honcho import` routes old chats the same way. Names are used as written: the 0.3.x peer-name prefix (`alice-myrepo`) is not added. A chat that comes to write to a shared session it has not joined (the setting changed while it was open, or it moved to another repository) joins it with its scopes first.
@@ -15,7 +30,6 @@ All notable changes to claude-honcho will be documented in this file.
 
 ### Changed
 
-- The session-start memory directives tell Claude to call `chat` before it writes, changes, plans or sets up anything you will review, and when you refer to earlier work, with one specific question per call. They tell it to skip `chat` for lookups that can't depend on you.
 - Each Claude Code chat is its own Honcho session, named after the Claude Code session id: `/clear` and a new chat start a new one, resume continues it. This replaces per-directory sessions as the default; `sessionPeerPrefix` and `sessions` are removed, and `sessionStrategy` keeps two values (see Added).
 - Config is read and written through `@honcho-ai/harness-plugin-core` 0.2.0 (config schema version 2). The plugin reads only `hosts.claude_code`; top-level `apiKey`, `peerName`, `workspace` and `baseUrl` are no longer read. If your file still has them, the plugin copies them (and old key names like `endpoint`) into `hosts.claude_code` at session start and says so once. It leaves the top level and other plugins' blocks alone. `HONCHO_BASE_URL` replaces `HONCHO_ENDPOINT` (`local` meant `http://localhost:8000`) and `HONCHO_AI_PEER` replaces `HONCHO_CLAUDE_PEER` / `HONCHO_CURSOR_PEER`; as before, the old names still work in a setup configured only through environment variables, with no key or sign-in in the config file. `HONCHO_WORKSPACE` / `HONCHO_AI_PEER` now override the file.
 - Nothing is injected per prompt. Session start injects the memory directives and your peer card, and Claude recalls the rest by calling `chat`.
@@ -30,7 +44,6 @@ All notable changes to claude-honcho will be documented in this file.
 
 ### Fixed
 
-- Two kinds of turn that Claude Code puts in the user slot are no longer saved as your messages: a subagent's hand-back behind the "Another Claude session sent a message:" line, and a desktop scheduled task's stored prompt (`<scheduled-task>`).
 - A `hosts.claude_code` block written by hand without `schemaVersion` keeps its `baseUrl` and `peerName` on the first start. Before, the upgrade removed them and the plugin used Honcho cloud under your login name.
 - The README's config file for a local Honcho instance now carries `"schemaVersion": 2`. Without it the block is read as a 0.3.x file, its `baseUrl` is ignored and the plugin uses Honcho cloud.
 - A `baseUrl` with a path, such as a self-hosted Honcho behind a reverse proxy at `/honcho`, keeps its path. `https://api.honcho.dev/v3/` counts as Honcho cloud and shows the session link.
