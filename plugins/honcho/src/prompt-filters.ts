@@ -13,6 +13,11 @@ const HARNESS_INJECTED_PATTERNS = [
   // Subagent hand-backs are also delivered as user turns. Require a tag-name
   // delimiter, not \b (which would also match <agent-message-example>).
   /^<agent-message(?=[\s/>])/,
+  // Either message behind the preamble line Claude Code puts in front of it:
+  // "Another Claude session sent a message:" or "... while you were working:".
+  /^Another Claude session sent a message[^\n:]*:\s*<(?:agent|cross-session)-message(?=[\s/>])/,
+  // A desktop-app scheduled task fires its stored prompt in this envelope (#181).
+  /^<scheduled-task(?=[\s/>])/,
   // Keep known scaffold excluded when replay uses this classifier instead of
   // rejecting all XML-looking user content.
   /^<channel(?=[\s/>])/,
@@ -135,6 +140,20 @@ export function isHarnessInjected(prompt: string): boolean {
 // single-component path such as "/tmp is missing": Claude Code sends that to
 // the model as text, so a name that exists at the filesystem root is a path.
 const SLASH_COMMAND = /^\/([\w:-]+)(?:\s|$)/;
+
+// Injected turns that start a turn of their own (an agent message behind Claude
+// Code's preamble, a scheduled task firing). Stop ends the previous segment at them
+// even when the transcript entry carries no system provenance, so the previous
+// turn's replies aren't collected again.
+const INJECTED_TURN_STARTS = [
+  /^Another Claude session sent a message[^\n:]*:\s*<(?:agent|cross-session)-message(?=[\s/>])/,
+  /^<scheduled-task(?=[\s/>])/,
+];
+
+export function isInjectedTurnStart(prompt: string): boolean {
+  const trimmed = stripLeadingReminders(prompt).trim();
+  return INJECTED_TURN_STARTS.some((p) => p.test(trimmed));
+}
 
 export function isSlashCommand(prompt: string): boolean {
   const trimmed = stripLeadingReminders(prompt).trim();

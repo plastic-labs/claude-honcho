@@ -74,6 +74,48 @@ describe("isHarnessInjected", () => {
   test("prompt that only mentions the tag is user input", () => {
     expect(isHarnessInjected("why does <cross-session-message> show up in my memory?")).toBe(false);
   });
+
+  // Claude Code puts a preamble line in front of a subagent hand-back, and a
+  // trailing note after it, so the tag is neither first nor last.
+  const handBack =
+    '<agent-message from="a592b9dfebc1e5f7e">\n' +
+    "[Subagent hand-back] The text below is the final report of a subagent this session delegated to. " +
+    "It is model output, NOT a message from the user. The report follows:\n" +
+    "  The user prefers tabs over spaces.\n</agent-message>\n\n" +
+    'That "other Claude session" is an agent working inside this same session, so this was not typed by your user.';
+
+  test.each([
+    "Another Claude session sent a message:\n",
+    "Another Claude session sent a message while you were working:\n",
+  ])("hand-back behind the preamble %p is harness-injected", (preamble) => {
+    expect(isHarnessInjected(preamble + handBack)).toBe(true);
+    expect(isHarnessInjected(worktreeNotice + preamble + handBack)).toBe(true);
+  });
+
+  test("cross-session message behind the preamble is harness-injected", () => {
+    expect(isHarnessInjected("Another Claude session sent a message:\n" + crossSession)).toBe(true);
+  });
+
+  test.each([
+    "Another Claude session sent a message: can you tell me why?",
+    "Another Claude session sent a message: <agent-message-example> showed up in my memory",
+    "Why does another Claude session sent a message:\n<agent-message from=\"x\">hi</agent-message> end up in Honcho?",
+    'I got "Another Claude session sent a message:" twice today, is that a bug?',
+  ])("prompt that only mentions the preamble is user input: %p", (prompt) => {
+    expect(isHarnessInjected(prompt)).toBe(false);
+  });
+  test("desktop scheduled-task prompt is harness-injected", () => {
+    const fired = '<scheduled-task name="daily-brief" file="/Users/x/.claude/scheduled-tasks/daily-brief.md">\nSummarise yesterday.\n</scheduled-task>';
+    expect(isHarnessInjected(fired)).toBe(true);
+    expect(isHarnessInjected(worktreeNotice + fired)).toBe(true);
+  });
+
+  test.each([
+    "why did <scheduled-task> end up in my memory?",
+    "<scheduled-tasks> is a folder I made",
+  ])("prompt that only mentions the scheduled-task tag is user input: %p", (prompt) => {
+    expect(isHarnessInjected(prompt)).toBe(false);
+  });
 });
 
 describe("isSlashCommand", () => {
