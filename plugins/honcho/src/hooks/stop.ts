@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from "fs";
 import { chunkContent, addMessagesBatched } from "../cache.js";
 import { logHook, logApiCall, setLogContext } from "../log.js";
 import { visStopMessage } from "../visual.js";
-import { isEnvelope, isHarnessInjected, isSlashCommand, stripLeadingReminders } from "../prompt-filters.js";
+import { isEnvelope, isHarnessInjected, isInjectedTurnStart, isSlashCommand, stripLeadingReminders } from "../prompt-filters.js";
 
 interface HookInput {
   session_id?: string;
@@ -39,7 +39,10 @@ interface TranscriptEntry {
  *  message, etc.). Not a real prompt, but the Stop hook already fired for everything
  *  before it, so it ends the previous segment. */
 function isWakeupBoundary(entry: TranscriptEntry): boolean {
-  return entry.promptSource === "system" || entry.origin?.kind === "task-notification" || (!entry.isMeta && isEnvelope(userText(entry)));
+  if (entry.promptSource === "system" || entry.origin?.kind === "task-notification") return true;
+  if (entry.isMeta) return false;
+  const text = userText(entry);
+  return isEnvelope(text) || isInjectedTurnStart(text);
 }
 
 function userText(entry: TranscriptEntry): string {

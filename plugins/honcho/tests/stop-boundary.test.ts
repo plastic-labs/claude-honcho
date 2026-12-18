@@ -43,6 +43,14 @@ describe("getCurrentTurnAssistantMessages segment boundaries", () => {
     expect(getCurrentTurnAssistantMessages(path).map((b) => b.text)).toEqual(["narration B"]);
   });
 
+  test.each([
+    '<scheduled-task name="daily">\nSummarise yesterday.\n</scheduled-task>',
+    'Another Claude session sent a message:\n<agent-message from="a1">report</agent-message>',
+  ])("an injected turn start without system provenance is a boundary: %p", (text) => {
+    const path = transcript([prompt, msgA, { type: "user", message: { content: text } }, msgB]);
+    expect(getCurrentTurnAssistantMessages(path).map((b) => b.text)).toEqual(["narration B"]);
+  });
+
   test("first firing collects the whole turn", () => {
     const path = transcript([prompt, msgA]);
     expect(getCurrentTurnAssistantMessages(path).map((b) => b.text)).toEqual(["narration A"]);

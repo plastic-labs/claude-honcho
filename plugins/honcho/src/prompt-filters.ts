@@ -141,6 +141,20 @@ export function isHarnessInjected(prompt: string): boolean {
 // the model as text, so a name that exists at the filesystem root is a path.
 const SLASH_COMMAND = /^\/([\w:-]+)(?:\s|$)/;
 
+// Injected turns that start a turn of their own (an agent message behind Claude
+// Code's preamble, a scheduled task firing). Stop ends the previous segment at them
+// even when the transcript entry carries no system provenance, so the previous
+// turn's replies aren't collected again.
+const INJECTED_TURN_STARTS = [
+  /^Another Claude session sent a message[^\n:]*:\s*<(?:agent|cross-session)-message(?=[\s/>])/,
+  /^<scheduled-task(?=[\s/>])/,
+];
+
+export function isInjectedTurnStart(prompt: string): boolean {
+  const trimmed = stripLeadingReminders(prompt).trim();
+  return INJECTED_TURN_STARTS.some((p) => p.test(trimmed));
+}
+
 export function isSlashCommand(prompt: string): boolean {
   const trimmed = stripLeadingReminders(prompt).trim();
   // Stop sees transcript envelopes; UserPromptSubmit may see the raw command.
