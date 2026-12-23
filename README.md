@@ -191,6 +191,7 @@ A repository can hold its own `.honcho/config.json` to change the settings for e
 | `sessionStrategy` | `"per-repo"`: one session per git repository under the project, named after its directory. `"per-directory"`: one session named after the project root. Unset, the project follows the global `sessionStrategy` the same way; any other value, such as `"chat-instance"`, keeps one session per chat here. |
 | `splitSubmodules` | `true`: a git repository nested inside the project (a submodule) gets its own repo scope, and its own session under `"per-directory"`. |
 | `saveMessages` | `false`: the project's messages are not uploaded, live or by `/honcho import`. |
+| `outline` | `false`: session start leaves out the [workspace outline](#memory-injection) in this project. `true` keeps it when the global config turns it off. |
 | `enabled` | `false`: the plugin's hooks do nothing in the project, and its memory tools answer that Honcho is off. |
 
 A project on its own server, with its key kept out of git:
@@ -212,10 +213,13 @@ A session in the project joins the project's repo scope, named after the project
 
 ### Memory Injection
 
-At session start the plugin injects two things:
+At session start the plugin injects three things:
 
 - **Directives**: how to use Honcho memory. Treat it as background, recall with the `chat` tool (naming this chat's repo and machine scopes), and save insights with `create_conclusion`.
 - **Your peer card**: a structured identity/attribute list.
+- **The workspace outline**: a short list (about 500 tokens) of the workspace's recently active peers, scopes and sessions, so Claude knows what it can ask about. It holds names, counts and times, never message content.
+
+It can name your other projects and, in a shared workspace, your teammates. To leave it out, set `"outline": false` in the `claude_code` block of `~/.honcho/config.json`, or in one project's `.honcho/config.json`. Sessions start without it when the server doesn't have outlines (Honcho 3.10.0 and older) or takes more than 3 seconds to answer.
 
 Nothing is injected per prompt, and nothing is fetched with `context()`. Tools that read conclusions (`search`, `list_conclusions`, `query_conclusions`) return only derived conclusions; explicit ones are filtered out. Claude recalls memory when it needs it by calling `chat`:
 
@@ -290,6 +294,7 @@ Environment variables override `hosts.claude_code` in `~/.honcho/config.json`.
 │  ───────────    │  ───────────    │  ────────────  │ ────────── │
 │  Load peer card │  Save message   │  Save Claude's │ Clean up   │
 │  + directives   │  to Honcho      │  reply         │            │
+│  + outline      │                 │                │            │
 └─────────────────────────────────────────────────────────────────┘
                               │
                               ▼
@@ -303,7 +308,7 @@ Environment variables override `hosts.claude_code` in `~/.honcho/config.json`.
 
 The plugin hooks into Claude Code's lifecycle events:
 
-- **SessionStart**: Joins this chat's session to its repo and machine scopes, and injects the memory directives and your peer card
+- **SessionStart**: Joins this chat's session to its repo and machine scopes, and injects the memory directives, your peer card and the workspace outline
 - **UserPrompt**: Saves your messages (nothing is retrieved per turn; Claude calls `chat` when it needs memory)
 - **Stop**: Saves Claude's replies
 - **SessionEnd**: Saves the last turn if a one-shot `claude -p` exited before its hooks finished, and clears local per-chat state
