@@ -1,11 +1,11 @@
 import { Session, Peer } from "@honcho-ai/sdk";
 import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, isMessageSavingEnabled } from "../config.js";
-import { createHonchoClient } from "../honcho-client.js";
+import { createHonchoClient, outOfCredits } from "../honcho-client.js";
 import { joinSharedSession } from "../skills/backfill.js";
 import { chunkContent, addMessagesBatched } from "../cache.js";
 import { logHook, logApiCall, setLogContext } from "../log.js";
 import { isHarnessInjected, isSlashCommand, stripLeadingReminders } from "../prompt-filters.js";
-import { setTurnState } from "../state.js";
+import { setPaused, setTurnState } from "../state.js";
 import { agentLabels, parentSessionFromEnv, type AgentLabels } from "../agent-labels.js";
 import { isOpeningPrompt } from "./stop.js";
 
@@ -78,8 +78,11 @@ export async function handleSaveUserMessage(): Promise<void> {
   try {
     await postUserMessage(config, text, sessionName, getChatSessionName(sessionId), cwd, { labels });
     setTurnState(sessionId, "prompt", text, "saved");
+    setPaused(sessionId);
   } catch (e) {
     logHook("save-user-message", `Upload failed: ${e}`);
+    const reason = outOfCredits(e);
+    if (reason) setPaused(sessionId, reason);
   }
 
   process.exit(0);

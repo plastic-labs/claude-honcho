@@ -1,8 +1,8 @@
 import { Session, Peer } from "@honcho-ai/sdk";
 import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, isLoggingEnabled, isMessageSavingEnabled, type HonchoCLAUDEConfig } from "../config.js";
-import { isPromptLabeled, markPromptLabeled, setTurnState } from "../state.js";
+import { isPromptLabeled, markPromptLabeled, setPaused, setTurnState } from "../state.js";
 import { agentLabels, parentSessionFromEnv } from "../agent-labels.js";
-import { createHonchoClient } from "../honcho-client.js";
+import { createHonchoClient, outOfCredits } from "../honcho-client.js";
 import { joinSharedSession } from "../skills/backfill.js";
 import { existsSync, readFileSync } from "fs";
 import { chunkContent, addMessagesBatched } from "../cache.js";
@@ -307,10 +307,19 @@ export async function handleStop(): Promise<void> {
   if (hookInput.session_id) setTurnState(hookInput.session_id, "reply", reply, "pending");
   try {
     await uploadTurn(config, sessionName, turnMessages, "stop", getChatSessionName(hookInput.session_id), cwd);
-    if (hookInput.session_id) setTurnState(hookInput.session_id, "reply", reply, "saved");
+    if (hookInput.session_id) {
+      setTurnState(hookInput.session_id, "reply", reply, "saved");
+      setPaused(hookInput.session_id);
+    }
     logHook("stop", `Saved ${turnMessages.length} assistant message(s)`);
   } catch (error) {
     logHook("stop", `Upload failed: ${error}`, { error: String(error) });
+    const reason = outOfCredits(error);
+    if (reason && hookInput.session_id) {
+      // user-prompt.ts tells the user why.
+      setPaused(hookInput.session_id, reason);
+      process.exit(0);
+    }
     const seeLog = isLoggingEnabled() ? " (see ~/.honcho/activity.log)" : "";
     visStopMessage("warn", `upload failed, ${turnMessages.length} assistant msg(s) not saved${seeLog}`);
   }

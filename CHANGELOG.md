@@ -4,6 +4,10 @@ All notable changes to claude-honcho will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- The plugin now says when your Honcho account is out of credits. The footer shows `honcho · out of credits`, the next prompt shows one line with the reason and the billing link (and one more when saving resumes), and `/honcho status` says it too.
+
 ## [0.4.3] - 2026-12-18
 
 ### Added

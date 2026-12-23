@@ -31,6 +31,13 @@ export async function createHonchoClient(
   return newHonchoClient({ ...getHonchoClientOptions(config), ...overrides });
 }
 
+/** Honcho's own words, with the link to fix it, when it refused a request for lack of credits (402). */
+export function outOfCredits(error: unknown): string | undefined {
+  const { status, message } = (error ?? {}) as { status?: number; message?: string };
+  if (status !== 402) return undefined;
+  return (message ?? "").replace(/^Payment required:\s*/, "") || "The Honcho account is out of credits.";
+}
+
 /**
  * Get or create a session, joining `scopes` when given. A chat's own session
  * joins them when it is created. A session that a repo-local config shares

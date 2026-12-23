@@ -4,7 +4,7 @@ import { initHook, loadConfig, getSessionName, getCachedStdin, readStdinText } f
 import { getMessageCount, incrementMessageCount } from "../cache.js";
 import { logHook, setLogContext } from "../log.js";
 import { honchoSessionUrl } from "../styles.js";
-import { setSessionLink, isModActive, setNotice } from "../state.js";
+import { setSessionLink, isModActive, setNotice, takePauseNotice } from "../state.js";
 
 interface HookInput {
   prompt?: string;
@@ -33,7 +33,7 @@ function readVersionNag(): string | undefined {
  * UserPromptSubmit hook — read-only and makes no Honcho calls. Memory is not
  * injected per turn; the model recalls it by calling the chat tool. This hook
  * only records the session link and shows the one-off banners (version nag,
- * session link). The prompt upload is the separate save-user-message hook.
+ * session link, out of credits). The prompt upload is the separate save-user-message hook.
  */
 export async function handleUserPrompt(): Promise<void> {
   const config = loadConfig();
@@ -71,10 +71,13 @@ export async function handleUserPrompt(): Promise<void> {
   const messageCountBefore = getMessageCount();
   incrementMessageCount();
 
+  const pause = hookInput.session_id ? takePauseNotice(hookInput.session_id) : undefined;
+
   // The mod shows the link in its pane and the nag as a toast.
   if (isModActive()) {
     const nag = messageCountBefore === 0 ? readVersionNag() : undefined;
     if (nag && hookInput.session_id) setNotice(nag, hookInput.session_id);
+    if (pause) console.log(JSON.stringify({ systemMessage: pause }));
     process.exit(0);
   }
 
@@ -92,7 +95,8 @@ export async function handleUserPrompt(): Promise<void> {
         ? link
         : undefined;
 
-  if (banner) console.log(JSON.stringify({ systemMessage: banner }));
+  const systemMessage = [pause, banner].filter(Boolean).join("\n");
+  if (systemMessage) console.log(JSON.stringify({ systemMessage }));
   process.exit(0);
 }
 
