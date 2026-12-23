@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { AuthenticationError, HonchoError } from "@honcho-ai/sdk";
 import { outOfCredits } from "../src/honcho-client";
 import { clearSessionFiles, getPauseReason, setPaused, takePauseNotice } from "../src/state";
 
@@ -9,8 +10,8 @@ afterEach(() => clearSessionFiles(sessionId));
 
 describe("out of credits", () => {
   test("only a 402 counts, in Honcho's own words", () => {
-    expect(outOfCredits(Object.assign(new Error(`Payment required: ${REASON}`), { status: 402 }))).toBe(REASON);
-    expect(outOfCredits(Object.assign(new Error("Unauthorized"), { status: 401 }))).toBeUndefined();
+    expect(outOfCredits(new HonchoError(`Payment required: ${REASON}`, 402))).toBe(REASON);
+    expect(outOfCredits(new AuthenticationError())).toBeUndefined();
     expect(outOfCredits(new Error("fetch failed"))).toBeUndefined();
   });
 

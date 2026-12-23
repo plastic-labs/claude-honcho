@@ -1,4 +1,4 @@
-import { Honcho, type Session } from "@honcho-ai/sdk";
+import { Honcho, HonchoError, type Session } from "@honcho-ai/sdk";
 import { getHonchoClientOptions, refreshCredential, type HonchoCLAUDEConfig, type HonchoClientOptions } from "./config.js";
 
 /**
@@ -33,9 +33,8 @@ export async function createHonchoClient(
 
 /** Honcho's own words, with the link to fix it, when it refused a request for lack of credits (402). */
 export function outOfCredits(error: unknown): string | undefined {
-  const { status, message } = (error ?? {}) as { status?: number; message?: string };
-  if (status !== 402) return undefined;
-  return (message ?? "").replace(/^Payment required:\s*/, "") || "The Honcho account is out of credits.";
+  if (!(error instanceof HonchoError) || error.status !== 402) return undefined;
+  return error.message.replace(/^Payment required:\s*/, "") || "The Honcho account is out of credits.";
 }
 
 /**
