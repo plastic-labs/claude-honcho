@@ -1,5 +1,5 @@
 import type { Honcho } from "@honcho-ai/sdk";
-import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, getAuthNotice, getLocalConfigNotice, getLocalCredentialNotice, migrateConfig, type HonchoCLAUDEConfig } from "../config.js";
+import { initHook, loadConfig, getSessionName, getChatSessionName, getCachedStdin, readStdinText, getAuthNotice, getLocalConfigNotice, getLocalCredentialNotice, isOutlineEnabled, migrateConfig, type HonchoCLAUDEConfig } from "../config.js";
 import { joinedSession, recordLiveSession } from "../skills/backfill.js";
 import { createHonchoClient, openSession } from "../honcho-client.js";
 import { renderSessionStart } from "../injection.js";
@@ -26,12 +26,30 @@ interface HookInput {
 // injection instead of a hung session start.
 const CARD_FETCH_TIMEOUT_MS = 10000;
 
+// Shorter than the card's: a session can start without the outline.
+const OUTLINE_FETCH_TIMEOUT_MS = 3000;
+
 /** Resolve a promise with its value, or null if `ms` elapses or it rejects. */
 function raceTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
   return Promise.race([
     p.catch(() => null),
     new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
   ]);
+}
+
+/**
+ * The workspace outline as text, or null when it is turned off, unavailable or
+ * late. A server from before outlines answers 404, which is also null.
+ */
+async function fetchOutline(honcho: Honcho, workspace: string): Promise<string | null> {
+  if (!isOutlineEnabled()) return null;
+  const start = Date.now();
+  const outline = await raceTimeout(
+    honcho.http.get<{ content: string }>(`/v3/workspaces/${encodeURIComponent(workspace)}/outline`),
+    OUTLINE_FETCH_TIMEOUT_MS,
+  );
+  logAsync("outline-fetch", `workspace outline ${outline ? "ok" : "unavailable"} in ${Date.now() - start}ms`);
+  return outline?.content ?? null;
 }
 
 /**
@@ -140,6 +158,9 @@ export async function handleSessionStart(): Promise<void> {
     // New SDK: workspace is provided at construction time
     const honcho = await createHonchoClient(config);
 
+    // Requested now and awaited with the card, so it runs alongside the calls below.
+    const outlineReady = fetchOutline(honcho, config.workspace);
+
     // Step 1-3: Get session and peers using new fluent API (lazily created)
     spinner.update(`${sessionName} · loading session`);
 
@@ -159,7 +180,7 @@ export async function handleSessionStart(): Promise<void> {
     const peerCard = await raceTimeout(userPeer.getCard().then((c) => c ?? []), CARD_FETCH_TIMEOUT_MS);
     logAsync("card-fetch", `userPeer.getCard() ${peerCard ? `ok (${peerCard.length} items)` : "unavailable"} in ${Date.now() - fetchStart}ms`);
 
-    const rendered = renderSessionStart({ peerCard, scopes });
+    const rendered = renderSessionStart({ peerCard, scopes, outline: await outlineReady });
 
     // Stop the spinner before any stdout write — a live spinner would corrupt
     // the hook's JSON and leave UI artifacts.

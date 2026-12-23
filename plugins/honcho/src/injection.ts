@@ -1,4 +1,4 @@
-/** What SessionStart injects: the memory directives and the user's peer card. */
+/** What SessionStart injects: the memory directives, the user's peer card and the workspace outline. */
 
 /**
  * Memory-usage directives for the "directives" session-start component.
@@ -33,6 +33,20 @@ export interface SessionStartData {
   peerCard?: string[] | null;
   /** This chat's scope names (repo, host), named in the directives. */
   scopes?: string[];
+  /** The workspace outline's text. */
+  outline?: string | null;
+}
+
+/**
+ * Claude Code replaces a hook's context over 10,000 characters with a short
+ * preview, which would cost Claude the directives and the peer card too. This
+ * leaves room for the "[Honcho Memory for ...]" line the hook puts in front.
+ */
+const MAX_CONTENT_CHARS = 9_800;
+
+/** The outline with a line saying what it is and how to follow it up. */
+function outlineBlock(outline: string): string {
+  return `Workspace outline (who and what this Honcho workspace has memory about: names, counts and times, not the memories themselves). To ask about something in it, call \`chat\` with a scope's name as \`scope\`, or with \`workspace: true\` for other peers:\n${outline}`;
 }
 
 /** The output of a composition: the payload Claude consumes plus the labels
@@ -47,8 +61,9 @@ export interface RenderedInjection {
 }
 
 /**
- * Render the directives and peer card into one payload. An empty or failed
- * card is skipped and named in `notes`.
+ * Render the directives, peer card and outline into one payload. An empty or
+ * failed card is skipped and named in `notes`. A missing outline is skipped
+ * without a note, because a server from before outlines never has one.
  */
 export function renderSessionStart(data: SessionStartData): RenderedInjection {
   const parts = [`Honcho memory directives:\n${honchoDirectives(data.scopes)}`];
@@ -60,6 +75,15 @@ export function renderSessionStart(data: SessionStartData): RenderedInjection {
     labels.push(`peer card (${card.length} items)`);
   } else {
     notes.push(data.peerCard == null ? "peer card unavailable" : "peer card empty");
+  }
+  if (data.outline) {
+    const outline = outlineBlock(data.outline);
+    if ([...parts, outline].join("\n\n").length <= MAX_CONTENT_CHARS) {
+      parts.push(outline);
+      labels.push("outline");
+    } else {
+      notes.push("no room for the outline");
+    }
   }
   return { content: parts.join("\n\n"), labels, notes };
 }

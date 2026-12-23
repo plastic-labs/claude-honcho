@@ -702,3 +702,13 @@ export function isMessageSavingEnabled(): boolean {
   const s = getLocalContext()?.settings;
   return s?.enabled !== false && s?.saveMessages !== false;
 }
+
+/**
+ * False when `outline: false` is set, in this project's repo-local config or in
+ * this host's block of the global file. The repo-local value wins, so a project
+ * can also turn the outline back on.
+ */
+export function isOutlineEnabled(host: HonchoHost = getDetectedHost()): boolean {
+  const saved: unknown = effectiveBlock(readConfigFile(), host, LEGACY).outline;
+  return (getLocalContext()?.settings.outline ?? saved) !== false;
+}

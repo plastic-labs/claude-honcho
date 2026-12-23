@@ -24,6 +24,21 @@ describe("renderSessionStart notes", () => {
   });
 });
 
+describe("renderSessionStart outline", () => {
+  const outline = "Workspace: ws (1 peer, 1 session, 0 scopes)";
+
+  test("a missing outline changes nothing and is not mentioned", () => {
+    expect(renderSessionStart({ peerCard: ["a"], outline: null })).toEqual(renderSessionStart({ peerCard: ["a"] }));
+  });
+
+  test("is left out when it would push the context past Claude Code's limit", () => {
+    const long = renderSessionStart({ peerCard: ["x".repeat(6_500)] });
+    const rendered = renderSessionStart({ peerCard: ["x".repeat(6_500)], outline: outline + "\n- y".repeat(500) });
+    expect(rendered.content).toBe(long.content);
+    expect(rendered.notes).toEqual(["no room for the outline"]);
+  });
+});
+
 describe("directives", () => {
   test("point recall at the chat tool and name this chat's scopes", () => {
     const text = honchoDirectives(["claude-honcho", "laptop"]);

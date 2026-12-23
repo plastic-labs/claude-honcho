@@ -44,6 +44,8 @@ export interface LocalSettings {
   enabled?: boolean;
   /** `false` keeps this project's messages out of Honcho (live and on import). */
   saveMessages?: boolean;
+  /** Whether session start loads the workspace outline (see isOutlineEnabled in config.ts). */
+  outline?: boolean;
 }
 
 /** A repo-local config found for a working directory. */
@@ -96,6 +98,7 @@ export function readLocalSettings(file: unknown, host: string): LocalSettings {
     splitSubmodules: bool(pick("splitSubmodules")),
     enabled: bool(pick("enabled")),
     saveMessages: bool(pick("saveMessages")),
+    outline: bool(pick("outline")),
   };
   for (const k of Object.keys(settings) as (keyof LocalSettings)[]) {
     if (settings[k] === undefined) delete settings[k];

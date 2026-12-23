@@ -4,6 +4,10 @@ All notable changes to claude-honcho will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Session start injects the workspace outline: a short list of the workspace's recently active peers, scopes and sessions (names, counts and times, about 500 tokens), so Claude knows what it can ask `chat` about. It is on by default. Set `"outline": false` in the `claude_code` block of `~/.honcho/config.json`, or in a project's `.honcho/config.json`, to leave it out. A server without outlines (Honcho 3.10.0 and older), or one that takes more than 3 seconds, starts the session without it.
+
 ## [0.4.3] - 2026-12-18
 
 ### Added
