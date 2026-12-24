@@ -42,6 +42,8 @@ type SetupState = {
 type SetupReply = { ok: boolean; error?: string; status?: string; url?: string; code?: string } & Partial<SetupState>
 // Undefined until the first check at session start.
 let connected: boolean | undefined
+// Honcho is refusing this session's saves: the account is out of credits.
+let paused = false
 let setup: {
   busy?: string; error?: string; state?: SetupState; done?: boolean
   signIn?: { url: string; code: string }; askKey?: boolean; askName?: boolean
@@ -313,6 +315,8 @@ export const register: Register = (on) => {
       <Button key="honcho" plain label="honcho" onPress={() => void togglePane($)}>
         {connected === false
           ? <Text color="yellow">○ honcho · set up</Text>
+          : paused
+          ? <Text color="yellow">○ honcho · out of credits</Text>
           : <Text color="cyan">● honcho</Text>}
       </Button>
     )
@@ -403,6 +407,12 @@ export const register: Register = (on) => {
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
+    // The save hooks write why Honcho refused a save (setPaused in src/state.ts).
+    const pause = await readJson<{ reason?: string }>($, `${await home($)}/.honcho/pause-${await $.session.id()}.json`)
+    if (paused !== !!pause?.reason) {
+      paused = !paused
+      $.ui.invalidate('ui.render')
+    }
     if ((await paneIsOpen($)) && (await $.session.id()) !== overviewFor) void loadOverview($)
     return next(e)
   })

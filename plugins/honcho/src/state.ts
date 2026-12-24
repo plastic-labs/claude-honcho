@@ -20,6 +20,9 @@ function noticeFile(sessionId: string): string {
 function turnFile(sessionId: string): string {
   return join(DIR, `turn-${sessionId}.json`);
 }
+function pauseFile(sessionId: string): string {
+  return join(DIR, `pause-${sessionId}.json`);
+}
 
 /** Set by the mod (hooks/register.tsx). */
 export function isModActive(): boolean {
@@ -110,10 +113,56 @@ export function isPromptLabeled(sessionId: string, text: string): boolean {
   return readTurnFile(sessionId).labeled === textHash(text);
 }
 
+// The save hooks leave why Honcho refused a save here, for the next prompt's hook to say.
+interface PauseFile {
+  /** Unset once saves are accepted again. */
+  reason?: string;
+  told?: boolean;
+}
+
+function readPauseFile(sessionId: string): PauseFile {
+  try {
+    return JSON.parse(readFileSync(pauseFile(sessionId), "utf-8")) as PauseFile;
+  } catch {
+    return {};
+  }
+}
+
+function writePauseFile(sessionId: string, data: PauseFile): void {
+  try {
+    mkdirSync(DIR, { recursive: true });
+    writeFileSync(pauseFile(sessionId), JSON.stringify(data));
+  } catch {
+    // best-effort
+  }
+}
+
+/** Record that Honcho refuses this window's saves, or (no `reason`) accepts them again. */
+export function setPaused(sessionId: string, reason?: string): void {
+  const now = readPauseFile(sessionId);
+  if (now.reason === reason) return;
+  // A pause that ended before the user heard of it needs no "resumed" line.
+  writePauseFile(sessionId, { reason, told: !reason && !now.told });
+}
+
+export function getPauseReason(sessionId: string): string | undefined {
+  return readPauseFile(sessionId).reason;
+}
+
+/** The line to show the user, once per change. */
+export function takePauseNotice(sessionId: string): string | undefined {
+  const now = readPauseFile(sessionId);
+  if (now.told !== false) return undefined;
+  writePauseFile(sessionId, { ...now, told: true });
+  return now.reason
+    ? `[honcho] Memory is paused and this chat isn't being saved. ${now.reason}`
+    : "[honcho] Memory is saving again. Messages from while it was paused were not saved.";
+}
+
 // Clean up this window's files when its session ends, so they don't accumulate.
 export function clearSessionFiles(sessionId?: string): void {
   if (!sessionId) return;
-  for (const f of [sessionFile(sessionId), noticeFile(sessionId), turnFile(sessionId)]) {
+  for (const f of [sessionFile(sessionId), noticeFile(sessionId), turnFile(sessionId), pauseFile(sessionId)]) {
     try { unlinkSync(f); } catch { /* already gone */ }
   }
 }

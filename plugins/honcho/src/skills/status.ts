@@ -7,6 +7,7 @@ import type { QueueStatus } from "@honcho-ai/sdk";
 import { loadConfig, getEndpointInfo, getSessionName, describeAuth, getAuthNotice, getDetectedHost, getLocalCredentialNotice, getLocalOverrides, isHonchoEnabled, isMessageSavingEnabled } from "../config.js";
 import { getLocalContext, setLocalConfigContext } from "../local-config.js";
 import { createHonchoClient } from "../honcho-client.js";
+import { getPauseReason } from "../state.js";
 import * as s from "../styles.js";
 
 export async function status(): Promise<void> {
@@ -62,6 +63,8 @@ export async function status(): Promise<void> {
     }
     const authNotice = getAuthNotice(config);
     if (authNotice) console.log(`  ${s.warn(authNotice)}`);
+    const paused = getPauseReason(process.env.CLAUDE_CODE_SESSION_ID ?? "");
+    if (paused) console.log(`  ${s.warn(`Memory is paused and this chat isn't being saved. ${paused}`)}`);
 
     // Observation queue — messages being processed into conclusions
     if (queueResult.status === "fulfilled") {
