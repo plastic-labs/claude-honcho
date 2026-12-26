@@ -410,6 +410,12 @@ export const TOOL_DEFINITIONS = [
     {
       name: "search",
       description: "Semantic search across messages and derived conclusions. Messages are searched across all sessions by default; use scope='session' for this chat's session only. Conclusions are always searched workspace-wide.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -441,6 +447,12 @@ export const TOOL_DEFINITIONS = [
       // Tells clients this tool may run as an MCP task. Claude Code only
       // asks for a task on a tool that says so.
       execution: { taskSupport: "optional" },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -469,6 +481,12 @@ export const TOOL_DEFINITIONS = [
     {
       name: "create_conclusion",
       description: "Save a key insight or biographical detail about the user to Honcho's memory",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -483,6 +501,12 @@ export const TOOL_DEFINITIONS = [
     {
       name: "list_conclusions",
       description: "List conclusions Honcho has derived about the user (explicit conclusions are excluded). Use this to review what is remembered before creating duplicates, or to find IDs for deletion.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -502,6 +526,12 @@ export const TOOL_DEFINITIONS = [
     {
       name: "query_conclusions",
       description: "Semantically search conclusions Honcho has derived about the user (explicit conclusions are excluded). Returns IDs usable with delete_conclusion — much faster than paging list_conclusions when looking for something specific.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -521,6 +551,12 @@ export const TOOL_DEFINITIONS = [
     {
       name: "delete_conclusion",
       description: "Delete a conclusion from Honcho's memory by ID. Use query_conclusions or list_conclusions to find the ID first.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -535,6 +571,12 @@ export const TOOL_DEFINITIONS = [
     {
       name: "get_config",
       description: "Get the current Honcho plugin configuration, cache state, and diagnostic warnings",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {},
@@ -543,6 +585,12 @@ export const TOOL_DEFINITIONS = [
     {
       name: "set_config",
       description: "Update a Honcho plugin configuration field. Dangerous changes (workspace, baseUrl) require confirm=true.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
